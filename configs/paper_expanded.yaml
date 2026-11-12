@@ -1,0 +1,9 @@
+# Experiment 3.2: delta-COBRA on the expanded dataset (adds the very large trees).
+# Same machines and the same common hyperparameter search as configs/paper_harvest.yaml.
+dataset: expanded
+splits: null
+random_state: 21        # the one seed of the run: passed to every model, encoder and split, and set globally
+variants:
+  - name: delta_cobra_expanded
+    machines: combined
+    dynamic: true

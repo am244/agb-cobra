@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "agb-cobra: COBRA and delta-COBRA ensembles for individual-tree above-ground biomass"
+authors:
+  - family-names: Magal
+    given-names: Angelina
+  - family-names: Disney
+    given-names: Mathias
+  - family-names: Guedj
+    given-names: Benjamin
+version: 0.1.0
+license: MIT
+preferred-citation:
+  type: article
+  title: "Improved forest biomass estimation via out-of-domain allometric generalisation"
+  journal: "Environmental Data Science"
+  year: 2026
+  authors:
+    - family-names: Magal
+      given-names: Angelina
+    - family-names: Disney
+      given-names: Mathias
+    - family-names: Guedj
+      given-names: Benjamin

@@ -1,0 +1,11 @@
+# data are never part of the repository: each user obtains them from the sources (agb-data status)
+/data
+/data/
+# outputs of runs
+/results/
+# Python
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store

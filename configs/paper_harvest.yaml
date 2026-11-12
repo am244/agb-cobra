@@ -1,0 +1,24 @@
+# Experiments 1, 2 and 3.1 on the destructive-harvest dataset.
+#
+# The three experiments differ ONLY in which machines are aggregated and in whether epsilon is
+# dynamic. Everything else is shared:
+#   * the twelve machines are fitted once per repeat on D_k and used by all three experiments;
+#   * the hyperparameter search is the common one defined in src/agb_cobra/config.py
+#       epsilon   quantiles of the machines' prediction differences on D_l, then a finer pass
+#       alpha     1/M, 2/M, 1/2, 5/6, 1   (proportion of the M machines that must agree)
+#     the machines are fitted on D_k = 20 % of the training data in every experiment
+#     and is therefore not repeated here; the best combination is chosen on the validation set by MAE;
+#   * the machines are then refitted on train + validation and tested once.
+dataset: harvest
+splits: null            # null -> generate the outer splits from random_state
+random_state: 21        # the one seed of the run: passed to every model, encoder and split, and set globally
+variants:
+  - name: cobra_conventional         # Experiment 1: the 7 allometric machines
+    machines: conventional
+    dynamic: false
+  - name: cobra_combined             # Experiment 2: 7 allometric + 5 tree-based machines
+    machines: combined
+    dynamic: false
+  - name: delta_cobra                # Experiment 3.1: as Experiment 2, with dynamic epsilon
+    machines: combined
+    dynamic: true

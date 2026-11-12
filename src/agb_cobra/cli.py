@@ -12,8 +12,8 @@ import yaml
 
 from . import __version__
 from .checkpoint import Checkpoint, fingerprint
-from .config import CONFIG_DIR, RANDOM_SEED, RESULTS_DIR, set_global_seed
-from .data import load_dataset, load_splits, make_outer_splits, save_splits
+from .config import CONFIG_DIR, GROUPED_SPLIT_LEVELS, RANDOM_SEED, RESULTS_DIR, set_global_seed
+from .data import describe_grouped_splits, load_dataset, load_splits, make_grouped_splits, make_outer_splits, save_splits
 from .data.splits import test_set_overlap
 from .evaluation import summarise, to_latex
 from .cost import environment_info
@@ -24,12 +24,17 @@ def make_splits() -> None:
     ap = argparse.ArgumentParser(description="Write the outer train/validation/test splits as JSON.")
     ap.add_argument("--dataset", default="harvest", help="'harvest', 'expanded', or a CSV path")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--held-out", choices=sorted(GROUPED_SPLIT_LEVELS), default=None,
+                    help="write grouped splits that hold out whole groups at this level (default: random splits)")
     a = ap.parse_args()
-    _, y = load_dataset(a.dataset)
-    splits = make_outer_splits(y)
+    X, y = load_dataset(a.dataset)
+    splits = make_grouped_splits(X, y, a.held_out) if a.held_out else make_outer_splits(y)
     save_splits(splits, a.out)
     print(f"wrote {len(splits)} splits to {a.out}")
-    print(test_set_overlap(splits).to_string(index=False))
+    if a.held_out:
+        print(describe_grouped_splits(X, splits, a.held_out).to_string(index=False))
+    else:
+        print(test_set_overlap(splits).to_string(index=False))
 
 
 def run_experiment_cli() -> None:
@@ -42,15 +47,26 @@ def run_experiment_cli() -> None:
     ap.add_argument("--n-jobs", type=int, default=None)
     ap.add_argument("--fresh", action="store_true", help="discard the checkpoints in the output folder and start again")
     ap.add_argument("--no-report", action="store_true", help="do not build the results notebook at the end")
+    ap.add_argument("--held-out", choices=sorted(GROUPED_SPLIT_LEVELS), default=None,
+                    help="out-of-domain evaluation: hold out whole groups at this level instead of random splits "
+                         "(results go to results/<config name>_held_out_<level>)")
     a = ap.parse_args()
     cfg = yaml.safe_load(a.config.read_text())
-    out = a.out or RESULTS_DIR / a.config.stem
+    held_out = a.held_out or cfg.get("held_out")
+    if held_out and cfg.get("splits"):
+        raise SystemExit("give either a splits file or --held-out, not both")
+    cfg["held_out"] = held_out                                     # recorded in config_used.json and the checkpoint
+    out = a.out or RESULTS_DIR / (a.config.stem + (f"_held_out_{held_out}" if held_out else ""))
     out.mkdir(parents=True, exist_ok=True)
 
     seed = int(cfg.get("random_state", RANDOM_SEED))
     set_global_seed(seed)
     X, y = load_dataset(cfg["dataset"])
-    splits = load_splits(Path(cfg["splits"])) if cfg.get("splits") else make_outer_splits(y, random_state=seed)
+    if held_out:
+        splits = make_grouped_splits(X, y, held_out, random_state=seed)
+        describe_grouped_splits(X, splits, held_out).to_csv(out / "grouped_splits.csv", index=False)
+    else:
+        splits = load_splits(Path(cfg["splits"])) if cfg.get("splits") else make_outer_splits(y, random_state=seed)
     variants = [Variant.from_config(v) for v in cfg["variants"]]
 
     ckpt_dir = out / "checkpoints"

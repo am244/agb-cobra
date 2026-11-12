@@ -130,6 +130,39 @@ def results_table(run: Run) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+SPLIT_LABELS = {None: "Random (reference)", "site": "Site held out", "ecoregion": "Ecoregion held out",
+                "biome": "Biome held out", "database": "Database held out"}
+
+
+def grouped_split_table(runs: Sequence[Run]) -> pd.DataFrame:
+    """Out-of-domain evaluation: error of each COBRA variant and BMA baseline under each split scheme.
+
+    One row per (scheme, model). Metrics are computed on the test predictions pooled over the folds
+    of a run (in a grouped run every tree is tested exactly once), in kg. ``MAE / random`` is the
+    ratio to the same model's MAE under the random splits of the same dataset: the degradation.
+    """
+    from .evaluation import METRICS
+
+    rows = []
+    for run in runs:
+        scheme = run.config.get("held_out")
+        for variant in run.variants:
+            pred = run.predictions(variant)
+            for column, label in (("cobra", variant), ("bma", BMA_LABELS.get(variant))):
+                if label is None or column not in pred:
+                    continue
+                row = {"dataset": run.dataset, "scheme": SPLIT_LABELS.get(scheme, scheme), "model": label,
+                       "folds": pred["repeat"].nunique(), "test trees": len(pred)}
+                row.update({name: fn(pred["y"], pred[column]) for name, fn in METRICS.items()})
+                rows.append(row)
+    table = pd.DataFrame(rows)
+    if len(table):
+        reference = table[table["scheme"] == SPLIT_LABELS[None]].set_index(["dataset", "model"])["MAE"]
+        keys = pd.MultiIndex.from_frame(table[["dataset", "model"]])
+        table["MAE / random"] = table["MAE"].to_numpy() / reference.reindex(keys).to_numpy() if len(reference) else np.nan
+    return table
+
+
 def cost_table(run: Run) -> pd.DataFrame:
     """Seconds to fit and milliseconds to predict one tree, per model: median over repeats.
 
@@ -437,10 +470,11 @@ NOTEBOOK_CELLS = [
            "To rebuild: `agb-report {dirs}`"),
     ("code", "from pathlib import Path\nimport pandas as pd\nfrom IPython.display import display\nfrom agb_cobra import report\n"
              "from agb_cobra.data import load_compiled\n\nRESULTS = {dirs_list}\nruns = report.load_runs(RESULTS)\n"
+             "all_runs = runs\nif any(not r.config.get('held_out') for r in runs):\n    runs = [r for r in all_runs if not r.config.get('held_out')]   # the grouped-split runs are shown in section 2b\n"
              "PAPER = Path(RESULTS[0]) / 'paper'\nPAPER.mkdir(exist_ok=True)\n"
              "def save(fig, name):\n    fig.savefig(PAPER / f'{{name}}.png'); fig.savefig(PAPER / f'{{name}}.pdf')\n"
              "for r in runs:\n    print(r.name, '|', r.dataset, '|', r.variants, ('| NOTE: ' + r.note) if r.note else '')"),
-    ("md", "## 1. The data (Section 3.1)\n\nTree size and biomass of the sample (figure for R2.3), the same counts as a table, and the map of sample locations (R2.2)."),
+    ("md", "## 1. The data (Section 3.1)\n\nTree size and biomass of the sample, the same counts as a table, and the map of sample locations."),
     ("code", "data = load_compiled(runs[0].dataset)\nfig = report.fig_sample_distribution(data); save(fig, 'sample_distribution')\n"
              "counts = report.sample_counts(data); counts.to_csv(PAPER / 'sample_counts.csv'); counts"),
     ("code", "fig = report.fig_sample_map(data); save(fig, 'sample_map')"),
@@ -448,6 +482,9 @@ NOTEBOOK_CELLS = [
     ("code", "for run in runs:\n    t = report.results_table(run)\n    (PAPER / f'results_{{run.dataset}}.tex').write_text(report.results_table_latex(t, "
              "f'Performance on the {{run.dataset}} dataset: mean $\\\\pm$ standard deviation over the three repeats of RMSE, MAE and MBE (kg). The underlying estimators are the members of the collectives, fitted on $D_k$, and are the same fitted models in every experiment', f'tab:results_{{run.dataset}}'))\n"
              "    print(run.dataset); display(t.round(2))"),
+    ("md", "## 2b. Out-of-domain evaluation: grouped splits\n\nError when whole sites, ecoregions, biomes or databases are held out of training, "
+           "pooled over all held-out trees, and its ratio to the error under the random splits. Empty until the grouped runs (`agb-run <config> --held-out site`, ...) are passed to `agb-report`."),
+    ("code", "g = report.grouped_split_table(all_runs)\nif len(g):\n    g.to_csv(PAPER / 'grouped_splits.csv', index=False)\ng.round(2)"),
     ("md", "## 3. Selected hyperparameters\n\nThe search is the same for every variant and repeat; this is what it selected."),
     ("code", "h = report.selected_hyperparameters(runs)\n(PAPER / 'hyperparameters_selected.tex').write_text(report.selected_hyperparameters_latex(h, "
              "'Selected hyperparameters per repeat for each COBRA variant; $\\\\alpha$ is the proportion of the $M$ machines that must agree', 'tab:hyperparameters_selected'))\nh"),

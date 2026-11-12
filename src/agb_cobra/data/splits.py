@@ -5,6 +5,17 @@ set, then a stratified 10% validation set out of the remaining data (81 / 9 / 10
 30 AGB quantile bins as strata and the project seed (``config.RANDOM_SEED``). The three test sets are drawn independently and
 overlap by about 10%, so this is repeated random subsampling rather than k-fold.
 
+Grouped splits (out-of-domain evaluation): whole groups of trees are held out as the test set.
+Four levels, from the closest to the furthest from the training data:
+
+    site       trees with the same coordinates after rounding to 0.1 degree; 10 grouped folds
+    ecoregion  the ECO_NAME column; 10 grouped folds
+    biome      the BIOME column; each biome held out in turn
+    database   the source database; each database held out in turn
+
+In every grouped split the validation set is drawn from the trees that remain exactly as in the
+random splits (a stratified 10%), so the hyperparameter search is the same in all schemes.
+
 Inner split: the training data given to COBRA is split into D_k (machines) and D_l
 (aggregation) with a stratified split on 30 AGB quantile bins and the same seed.
 """
@@ -16,9 +27,19 @@ from typing import List, Tuple
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import StratifiedShuffleSplit, train_test_split
+from sklearn.model_selection import GroupKFold, LeaveOneGroupOut, StratifiedShuffleSplit, train_test_split
 
-from ..config import N_OUTER_REPEATS, N_STRATA_INNER, N_STRATA_OUTER, RANDOM_SEED, TEST_FRACTION, VALIDATION_FRACTION
+from ..config import (
+    GROUPED_SPLIT_LEVELS,
+    N_GROUP_FOLDS,
+    N_OUTER_REPEATS,
+    N_STRATA_INNER,
+    N_STRATA_OUTER,
+    RANDOM_SEED,
+    SITE_COORD_DECIMALS,
+    TEST_FRACTION,
+    VALIDATION_FRACTION,
+)
 
 Split = Tuple[np.ndarray, np.ndarray, np.ndarray]  # positional indices: train, validation, test
 
@@ -31,11 +52,7 @@ def agb_strata(y: pd.Series, n_bins: int) -> pd.Series:
 def make_outer_splits(y: pd.Series, n_repeats: int = N_OUTER_REPEATS, test_size: float = TEST_FRACTION,
                       val_size: float = VALIDATION_FRACTION, n_bins: int = N_STRATA_OUTER,
                       random_state: int = RANDOM_SEED) -> List[Split]:
-    """Repeated stratified random subsampling into (train, validation, test) positional indices.
-
-    Reproduces `nested_stratified_cv_split_indexes` of the 2024 code (same seed and parameters
-    give the saved 2024 split files bit for bit).
-    """
+    """Repeated stratified random subsampling into (train, validation, test) positional indices."""
     strata = agb_strata(y, n_bins)
     X_dummy = np.zeros((len(y), 1))
     outer = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=random_state)
@@ -48,6 +65,66 @@ def make_outer_splits(y: pd.Series, n_repeats: int = N_OUTER_REPEATS, test_size:
         _check_split(train_idx, val_idx, test_idx)
         splits.append((train_idx, val_idx, test_idx))
     return splits
+
+
+def site_labels(X: pd.DataFrame, decimals: int = SITE_COORD_DECIMALS) -> pd.Series:
+    """Site of each tree: its latitude and longitude rounded to `decimals` places, as "lat,lon"."""
+    lat = X["latitude"].astype(float).round(decimals) + 0.0      # + 0.0 turns -0.0 into 0.0
+    lon = X["longitude"].astype(float).round(decimals) + 0.0
+    if lat.isna().any() or lon.isna().any():
+        raise ValueError("every tree needs coordinates to be assigned to a site")
+    return lat.map(lambda v: f"{v:.{decimals}f}") + "," + lon.map(lambda v: f"{v:.{decimals}f}")
+
+
+def group_labels(X: pd.DataFrame, level: str) -> pd.Series:
+    """The group of each tree at one level of ``config.GROUPED_SPLIT_LEVELS``."""
+    if level not in GROUPED_SPLIT_LEVELS:
+        raise KeyError(f"unknown level {level!r}; choose one of {sorted(GROUPED_SPLIT_LEVELS)}")
+    column, _ = GROUPED_SPLIT_LEVELS[level]
+    groups = site_labels(X) if column is None else X[column]
+    if groups.isna().any():
+        raise ValueError(f"{int(groups.isna().sum())} trees have no {level}")
+    return groups.astype(str)
+
+
+def make_grouped_splits(X: pd.DataFrame, y: pd.Series, level: str, n_folds: int = N_GROUP_FOLDS,
+                        val_size: float = VALIDATION_FRACTION, n_bins: int = N_STRATA_OUTER,
+                        random_state: int = RANDOM_SEED) -> List[Split]:
+    """(train, validation, test) positional indices in which each test set is made of whole groups.
+
+    level : "site", "ecoregion" (``n_folds`` grouped folds: every group is in exactly one test
+            set and no group is on both sides) or "biome", "database" (one fold per group).
+    The validation set is a stratified ``val_size`` share of the trees outside the held-out
+    groups, drawn as in ``make_outer_splits``; it is not grouped.
+    """
+    groups = group_labels(X, level)
+    _, scheme = GROUPED_SPLIT_LEVELS[level]
+    splitter = GroupKFold(n_splits=n_folds) if scheme == "kfold" else LeaveOneGroupOut()
+    strata = agb_strata(y, n_bins)
+    X_dummy = np.zeros((len(y), 1))
+    splits: List[Split] = []
+    for train_val_idx, test_idx in splitter.split(X_dummy, groups=groups.to_numpy()):
+        inner = StratifiedShuffleSplit(n_splits=1, test_size=val_size, random_state=random_state)
+        tr, va = next(inner.split(X_dummy[train_val_idx], strata.iloc[train_val_idx]))
+        train_idx, val_idx = np.sort(train_val_idx[tr]), np.sort(train_val_idx[va])
+        test_idx = np.sort(test_idx)
+        _check_split(train_idx, val_idx, test_idx)
+        held_out = set(groups.iloc[test_idx])
+        if held_out & set(groups.iloc[train_idx]) or held_out & set(groups.iloc[val_idx]):
+            raise ValueError("a held-out group also appears in the training or validation data")
+        splits.append((train_idx, val_idx, test_idx))
+    return splits
+
+
+def describe_grouped_splits(X: pd.DataFrame, splits: List[Split], level: str) -> pd.DataFrame:
+    """One row per fold: number of training, validation and test trees and the groups held out."""
+    groups = group_labels(X, level)
+    rows = []
+    for k, (tr, va, te) in enumerate(splits):
+        held = sorted(set(groups.iloc[te]))
+        rows.append({"fold": k, "train": len(tr), "validation": len(va), "test": len(te),
+                     "groups_held_out": len(held), "held_out": held[0] if len(held) == 1 else ""})
+    return pd.DataFrame(rows)
 
 
 def _check_split(train_idx, val_idx, test_idx) -> None:

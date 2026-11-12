@@ -90,6 +90,19 @@ VALIDATION_FRACTION = 0.10    # of the remaining train+validation data  -> 81 / 
 N_STRATA_OUTER = 30           # AGB quantile bins for the outer splits
 N_STRATA_INNER = 30           # AGB quantile bins for the D_k / D_l split
 
+# --- grouped splits (out-of-domain evaluation: whole groups are held out of training) ----------
+# A site is the set of trees with the same latitude and longitude after rounding to this many
+# decimal places (0.1 degree, about 11 km north-south).
+SITE_COORD_DECIMALS = 1
+N_GROUP_FOLDS = 10            # number of folds when a level has many groups
+# level -> (column holding the group, or None for the site label; "kfold" or "leave_one_out")
+GROUPED_SPLIT_LEVELS = {
+    "site": (None, "kfold"),
+    "ecoregion": ("ECO_NAME", "kfold"),
+    "biome": ("BIOME", "leave_one_out"),
+    "database": ("database", "leave_one_out"),
+}
+
 # --- hyperparameter search (the same for every experiment and repeat) -------------------------
 # epsilon candidates: these quantiles of the machines' prediction differences on D_l
 EPSILON_QUANTILES = [0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2]

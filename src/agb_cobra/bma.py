@@ -1,4 +1,4 @@
-"""Bayesian model averaging with Expectation-Maximization (BEM): the baseline asked for in review.
+"""Bayesian model averaging with Expectation-Maximization (BEM): the baseline.
 
 Method: Picard, Henry, Mortier, Trotta and Saint-Andre (2012, Forest Science 58:15-23), "BMA of
 deterministic models", and Picard, Besic, Meliho, Sainte-Marie, Mortier and Legay (2025,

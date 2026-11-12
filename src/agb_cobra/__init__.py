@@ -13,6 +13,8 @@ experiment       nested validation with machines shared across COBRA variants
 epsilon_search   the common epsilon search (quantiles of prediction differences on D_l)
 checkpoint       saving finished pieces so an interrupted run continues
 report           every table and figure of the paper from a results folder; builds the results notebook
+labels           names of datasets, methods and variables, and axis labels, defined once
+style            the visual style shared by all figures
 data.sources     where each source dataset comes from and what is on disk
 evaluation       RMSE, MAE, MBE, per-fold tables and LaTeX export
 bma              Bayesian model averaging baseline (Picard et al. 2012)

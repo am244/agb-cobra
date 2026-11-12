@@ -108,6 +108,7 @@ class FoldResult:
     seconds: Dict[str, float] = field(default_factory=dict)
     bma_weights: Dict[str, float] = field(default_factory=dict)   # machine name -> BEM weight
     cost: List[Dict] = field(default_factory=list)                # one row per model: seconds to fit and to predict
+    test_counts: Dict[str, int] = field(default_factory=dict)     # test trees without a neighbour / with a widened epsilon
 
     def metrics(self) -> pd.DataFrame:
         return fold_metrics(self.y_test, self.predictions, self.fold).assign(variant=self.variant)
@@ -123,7 +124,7 @@ class FoldResult:
         ckpt.save_arrays(stem + ".npz", y_test=self.y_test.to_numpy(float), test_index=np.asarray(self.y_test.index),
                          dl_index=np.asarray(self.dl_index), **{f"pred__{k}": v for k, v in self.predictions.items()})
         ckpt.save_json(stem + ".json", {"fold": self.fold, "variant": self.variant, "best": self.best, "seconds": self.seconds,
-                                        "bma_weights": self.bma_weights, "cost": self.cost})
+                                        "bma_weights": self.bma_weights, "cost": self.cost, "test_counts": self.test_counts})
 
     @classmethod
     def exists(cls, ckpt: Checkpoint, variant: str, fold: int) -> bool:
@@ -137,7 +138,7 @@ class FoldResult:
         preds = {k[len("pred__"):]: v for k, v in arrays.items() if k.startswith("pred__")}
         return cls(fold=fold, variant=variant, best=meta["best"], tuning=ckpt.load_table(stem + "_tuning.csv"),
                    predictions=preds, y_test=y_test, dl_index=arrays["dl_index"], seconds=meta["seconds"],
-                   bma_weights=meta.get("bma_weights", {}), cost=meta.get("cost", []))
+                   bma_weights=meta.get("bma_weights", {}), cost=meta.get("cost", []), test_counts=meta.get("test_counts", {}))
 
 
 class SharedMachines:
@@ -202,24 +203,28 @@ def _tune(cobra: ExtendedCobra, val_pred: np.ndarray, y_val, variant: Variant, f
     rows = ckpt.load_table(part_name).to_dict("records") if ckpt.has(part_name) else []
     scored = {(r["stage"], int(r["candidate"]), int(r["alpha"])) for r in rows}
 
-    def score(stage: str, candidate: int, eps: float, alpha: int) -> None:
-        if (stage, candidate, alpha) in scored:
+    def score(stage: str, candidate: int, eps: float, alphas: Sequence[int]) -> None:
+        """Score one epsilon with every alpha not scored yet, in one pass over the validation set."""
+        todo = [a for a in dict.fromkeys(int(a) for a in alphas) if (stage, candidate, a) not in scored]
+        if not todo:
             return
-        pred = cobra.aggregate(val_pred, alpha=alpha, epsilon=eps)
-        rows.append({"fold": fold, "variant": variant.name, "machine_fraction": fraction, "stage": stage, "candidate": candidate,
-                     "epsilon": float(eps), "alpha": int(alpha), "MAE": mae(y_val, pred), "RMSE": rmse(y_val, pred),
-                     "zero_predictions": int(np.sum(pred == 0))})
-        scored.add((stage, candidate, alpha))
+        preds = cobra.aggregate_alphas(val_pred, todo, epsilon=eps)
+        for alpha in todo:
+            pred = preds[alpha]
+            rows.append({"fold": fold, "variant": variant.name, "machine_fraction": fraction, "stage": stage, "candidate": candidate,
+                         "epsilon": float(eps), "alpha": int(alpha), "MAE": mae(y_val, pred), "RMSE": rmse(y_val, pred),
+                         "zero_predictions": int(np.sum(pred == 0))})
+            scored.add((stage, candidate, alpha))
         ckpt.save_table(part_name, pd.DataFrame(rows))
 
-    grid = variant.epsilon.resolve(cobra.dl_pred, random_state)
-    for (i, eps), alpha in itertools.product(enumerate(grid), variant.alphas):
-        score("coarse", i, eps, alpha)
+    grid = [float(e) for e in variant.epsilon.resolve(cobra.dl_pred, random_state)]
+    for i, eps in enumerate(grid):
+        score("coarse", i, eps, variant.alphas)
     if variant.epsilon.refine > 0:
         coarse = pd.DataFrame([r for r in rows if r["stage"] == "coarse"])
         best = coarse.loc[coarse["MAE"].idxmin()]
         for i, eps in enumerate(refine_grid(grid, float(best["epsilon"]), variant.epsilon.refine)):
-            score("fine", i, eps, int(best["alpha"]))
+            score("fine", i, eps, [int(best["alpha"])])
     table = pd.DataFrame(rows)
     ckpt.save_table(done_name, table)
     if ckpt.has(part_name):
@@ -230,7 +235,12 @@ def _tune(cobra: ExtendedCobra, val_pred: np.ndarray, y_val, variant: Variant, f
 def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: Sequence[Variant], *,
              random_state: int = RANDOM_SEED, n_jobs: Optional[int] = None, verbose: bool = True,
              checkpoint: Optional[Checkpoint] = None) -> List[FoldResult]:
-    """Tune and evaluate every variant on one outer split, sharing fitted machines between them."""
+    """Tune and evaluate every variant on one outer split, sharing fitted machines between them.
+
+    The global seed is set at the start, so the result of a repeat does not depend on which other
+    repeats ran before it or in which process it runs.
+    """
+    set_global_seed(random_state)
     log = print if verbose else (lambda *a, **k: None)
     ckpt = checkpoint or Checkpoint()
     if all(FoldResult.exists(ckpt, v.name, fold) for v in variants):
@@ -258,16 +268,22 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
             log(f"repeat {fold} {v.name}: already finished, loaded")
             continue
         t0 = time.perf_counter()
-        tuning = []
+        tuning, t_search = [], 0.0
         for frac in v.machine_fractions:
             full, val_pred = shared.get("tune", fold, X_tr_i, y_tr, frac, X_val_i, y_val)
             idx = [full.machine_names.index(m) for m in v.machines]
             cobra = full.subset(v.machines).set_params(dynamic=v.dynamic)
+            t1 = time.perf_counter()
             tuning.append(_tune(cobra, val_pred[idx], y_val, v, frac, fold, random_state, ckpt))
+            t_search += time.perf_counter() - t1                      # the search only: the models are fitted once and shared
             log(f"repeat {fold} {v.name}: tuned D_k share {frac}")
         tuning = pd.concat(tuning, ignore_index=True)
         best = tuning.loc[tuning["MAE"].idxmin()]
-        best = {"epsilon": float(best["epsilon"]), "alpha": int(best["alpha"]), "machine_fraction": float(best["machine_fraction"])}
+        searched = tuning[(tuning["machine_fraction"] == best["machine_fraction"]) & (tuning["stage"] == "coarse")]
+        best_coarse = float(searched.loc[searched["MAE"].idxmin(), "epsilon"])
+        best = {"epsilon": float(best["epsilon"]), "alpha": int(best["alpha"]), "machine_fraction": float(best["machine_fraction"]),
+                # a check for the reader: True if the best first-pass candidate is the largest or smallest value of the grid
+                "epsilon_at_end_of_grid": bool(best_coarse in (searched["epsilon"].min(), searched["epsilon"].max()))}
         t_tune = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -277,8 +293,11 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
         test_pred = test_pred_all[idx]
         preds = cobra.machine_prediction_dict(test_pred=test_pred)
         t1 = time.perf_counter()
-        preds["cobra"] = cobra.aggregate(test_pred)
+        preds["cobra"], used = cobra.aggregate(test_pred, info=True)
         t_cobra = time.perf_counter() - t1
+        # test trees for which no D_l point was kept (their prediction is 0), and, for delta-COBRA, trees whose epsilon was widened
+        test_counts = {"test_trees_without_neighbour": int((used["n_selected"] == 0).sum()),
+                       "test_trees_with_widened_epsilon": int((used["n_widenings"] > 0).sum())}
         # baseline: Bayesian model averaging with EM on the same machines and the same D_l
         t1 = time.perf_counter()
         bem = BEM(scale=BEM_SCALE).fit(cobra.dl_pred, cobra.y_l_)
@@ -286,16 +305,17 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
         t1 = time.perf_counter()
         preds["bma"] = bem.predict(test_pred)
         t_bem_predict = time.perf_counter() - t1
-        # cost: seconds to fit (machines on D_k; COBRA's search; BEM's EM on D_l) and to predict the test set
+        # cost: seconds to fit (each model on D_k; COBRA's search over epsilon and alpha; BEM's EM on D_l) and to
+        # predict the test set (COBRA and BMA: their own step only, without the underlying models' predictions)
         n_test = len(y_te)
         cost = [{"model": m, "fit_s": full.fit_seconds_[m], "n_fit": full.n_fit_, "predict_s": full.predict_seconds_[m], "n_predict": n_test}
                 for m in v.machines]
-        cost.append({"model": "cobra", "fit_s": t_tune, "n_fit": len(cobra.y_l_), "predict_s": t_cobra, "n_predict": n_test})
+        cost.append({"model": "cobra", "fit_s": t_search, "n_fit": len(cobra.y_l_), "predict_s": t_cobra, "n_predict": n_test})
         cost.append({"model": "bma", "fit_s": t_bem_fit, "n_fit": len(cobra.y_l_), "predict_s": t_bem_predict, "n_predict": n_test})
         result = FoldResult(fold=fold, variant=v.name, best=best, tuning=tuning, predictions=preds, y_test=y_te,
                             dl_index=np.asarray(cobra.dl_index_),
                             seconds={"tune": t_tune, "refit_and_test": time.perf_counter() - t0},
-                            bma_weights=bem.weight_table(cobra.machine_names), cost=cost)
+                            bma_weights=bem.weight_table(cobra.machine_names), cost=cost, test_counts=test_counts)
         result.save(ckpt)
         results.append(result)
         log(f"repeat {fold} {v.name}: best {best}, test RMSE {rmse(y_te, preds['cobra']):.2f} MAE {mae(y_te, preds['cobra']):.2f}")
@@ -303,14 +323,24 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
 
 
 def run_experiment(X: pd.DataFrame, y: pd.Series, splits: Sequence[Split], variants: Sequence[Variant], *,
-                   folds: Optional[Iterable[int]] = None, random_state: int = RANDOM_SEED, **kwargs) -> List[FoldResult]:
-    """Run every variant on every outer repeat. Sets the global seed, then seeds every estimator."""
+                   folds: Optional[Iterable[int]] = None, random_state: int = RANDOM_SEED, parallel_folds: int = 1,
+                   **kwargs) -> List[FoldResult]:
+    """Run every variant on every outer repeat.
+
+    parallel_folds : number of repeats run at the same time, each in its own process. The results
+                     are the same as with 1: every repeat is seeded on its own and the models keep
+                     their settings. Each process holds its own copy of the data.
+    """
     set_global_seed(random_state)
     folds = list(range(len(splits))) if folds is None else list(folds)
-    out: List[FoldResult] = []
-    for k in folds:
-        out.extend(run_fold(k, splits[k], X, y, variants, random_state=random_state, **kwargs))
-    return out
+    if parallel_folds > 1 and len(folds) > 1:
+        from joblib import Parallel, delayed
+
+        per_fold = Parallel(n_jobs=min(parallel_folds, len(folds)))(
+            delayed(run_fold)(k, splits[k], X, y, variants, random_state=random_state, **kwargs) for k in folds)
+    else:
+        per_fold = [run_fold(k, splits[k], X, y, variants, random_state=random_state, **kwargs) for k in folds]
+    return [result for results in per_fold for result in results]
 
 
 def results_table(results: Sequence[FoldResult]) -> pd.DataFrame:
@@ -319,7 +349,7 @@ def results_table(results: Sequence[FoldResult]) -> pd.DataFrame:
 
 
 def hyperparameter_table(results: Sequence[FoldResult]) -> pd.DataFrame:
-    return pd.DataFrame([{"variant": r.variant, "fold": r.fold, **r.best, "tune_s": r.seconds.get("tune"),
+    return pd.DataFrame([{"variant": r.variant, "fold": r.fold, **r.best, **r.test_counts, "tune_s": r.seconds.get("tune"),
                           "refit_and_test_s": r.seconds.get("refit_and_test")} for r in results])
 
 

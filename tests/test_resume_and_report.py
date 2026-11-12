@@ -41,18 +41,18 @@ def test_checkpointed_run_equals_plain_run_and_second_call_fits_nothing(setup, t
 def test_crash_in_the_middle_then_resume_gives_identical_results(setup, tmp_path, monkeypatch):
     X, y, split, ref = setup
     calls = {"n": 0}
-    original = experiment.ExtendedCobra.aggregate
+    original = experiment.ExtendedCobra.aggregate_alphas
 
     def flaky(self, *a, **k):
         calls["n"] += 1
-        if calls["n"] == 9:                                   # the "laptop closed" moment, mid-tuning
+        if calls["n"] == 5:                                   # the "laptop closed" moment, mid-tuning
             raise KeyboardInterrupt
         return original(self, *a, **k)
 
-    monkeypatch.setattr(experiment.ExtendedCobra, "aggregate", flaky)
+    monkeypatch.setattr(experiment.ExtendedCobra, "aggregate_alphas", flaky)
     with pytest.raises(KeyboardInterrupt):
         run_fold(0, split, X, y, variants(), verbose=False, checkpoint=Checkpoint(tmp_path / "c"))
-    monkeypatch.setattr(experiment.ExtendedCobra, "aggregate", original)
+    monkeypatch.setattr(experiment.ExtendedCobra, "aggregate_alphas", original)
     files = sorted(p.name for p in (tmp_path / "c").iterdir())
     assert any(f.endswith(".partial.csv") for f in files) and not any(f.endswith(".tmp") for f in files)
     resumed = run_fold(0, split, X, y, variants(), verbose=False, checkpoint=Checkpoint(tmp_path / "c"))
@@ -75,7 +75,8 @@ def test_tuning_has_a_coarse_and_a_fine_pass(setup):
     t = setup[3][0].tuning
     assert set(t["stage"]) == {"coarse", "fine"}
     one_share = t[t["machine_fraction"] == 0.2]
-    assert (one_share["stage"] == "coarse").sum() == 3 * 3     # 3 quantiles x alphas [1, 2, 4] (1/2 -> 2, 5/6 and 1 -> 4, for M = 4)
+    base = one_share[(one_share["stage"] == "coarse") & (one_share["candidate"] < 3)]
+    assert len(base) == 3 * 3     # 3 quantiles x alphas [1, 2, 4] (1/2 -> 2, 5/6 and 1 -> 4, for M = 4); further quantiles may follow
 
 
 def test_report_tables_and_figures_from_a_results_folder(setup, tmp_path):
@@ -90,9 +91,9 @@ def test_report_tables_and_figures_from_a_results_folder(setup, tmp_path):
     write_outputs(ref, variants(), out, {"dataset": "harvest", "variants": [{"name": "cobra_combined"}, {"name": "delta_cobra", "dynamic": True}]}, X)
     run = report.Run(out)
     table = report.results_table(run)
-    assert list(table["group"].unique()) == ["Conventional allometric models", "Tree-based machine learning models", "Bayesian model averaging", "COBRA variants"]
+    assert list(table["group"].unique()) == ["Conventional allometric models", "Tree-based machine learning models", "Bayesian model averaging (BMA)", "COBRA variants"]
     assert len(table) == len(MACHINES) + 1 + 2          # machines, one BMA row, two COBRA variants
-    assert list(report.cost_table(run)["model"])[-1] == "$\\delta$-COBRA" and not report.bma_weights(run).empty
+    assert list(report.cost_table(run)["model"])[-1] == "δ-COBRA" and not report.bma_weights(run).empty
     assert "Predict" in report.cost_table_latex(report.cost_table(run), "c", "l")
     tex = report.results_table_latex(table, "c", "tab:x")
     assert tex.count("\\textbf{") >= 4 and "$\\delta$-COBRA" in tex
@@ -101,6 +102,16 @@ def test_report_tables_and_figures_from_a_results_folder(setup, tmp_path):
     h = report.selected_hyperparameters([run])
     assert set(h["alpha (k/M)"]) <= {"1/M", "2/M", "1"} and (h["M"] == len(MACHINES)).all()
     data = X.assign(AGB_kg=y)
-    assert report.sample_counts(data).loc["Total", "Total"] == len(data)
-    for fig in (report.fig_sample_distribution(data), report.fig_error_vs_size(run), report.fig_actual_vs_predicted(run), report.fig_tuning_curves(run)):
+    counts = report.sample_counts(data)
+    assert set(counts["Variable"]) == {"DBH (cm)", "H (m)", "AGB (kg)"}                # the paper's abbreviations, with units
+    assert (counts.groupby("Variable")["Number of trees"].sum() == len(data)).all()    # every tree is in exactly one class
+    summary = report.experiment_summary([run])
+    assert set(summary["Row"]) == {"COBRA variant", "BMA baseline", "Best underlying model"} and len(summary) == 6
+    figures = (report.fig_sample_distribution(data), report.fig_sample_map(data), report.fig_model_comparison(run),
+               report.fig_error_vs_size(run), report.fig_observed_vs_predicted(run), report.fig_observed_vs_predicted(run, log_axes=True),
+               report.fig_tuning_curves(run), report.fig_bma_weights(run))
+    for fig in figures:
         fig.savefig(tmp_path / "f.png")
+    assert report.fig_rmse_by_quartile_over_epsilon(run, "delta_cobra") is None       # no checkpoints in this folder: nothing drawn
+    empty = report.Run(out); empty.tuning = empty.tuning.iloc[0:0]
+    assert report.fig_tuning_curves(empty) is None                                    # no record of the search: no empty axes

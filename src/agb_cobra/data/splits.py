@@ -13,8 +13,10 @@ Four levels, from the closest to the furthest from the training data:
     biome      the BIOME column; each biome held out in turn
     database   the source database; each database held out in turn
 
-In every grouped split the validation set is drawn from the trees that remain exactly as in the
-random splits (a stratified 10%), so the hyperparameter search is the same in all schemes.
+In every grouped split the validation set is also made of whole groups: the remaining groups are
+taken in a seeded random order until they hold at least 10% of the remaining trees. The
+hyperparameters are therefore chosen on trees from groups that the machines have not seen, which
+is the condition under which the test set is predicted.
 
 Inner split: the training data given to COBRA is split into D_k (machines) and D_l
 (aggregation) with a stratified split on 30 AGB quantile bins and the same seed.
@@ -88,32 +90,49 @@ def group_labels(X: pd.DataFrame, level: str) -> pd.Series:
 
 
 def make_grouped_splits(X: pd.DataFrame, y: pd.Series, level: str, n_folds: int = N_GROUP_FOLDS,
-                        val_size: float = VALIDATION_FRACTION, n_bins: int = N_STRATA_OUTER,
-                        random_state: int = RANDOM_SEED) -> List[Split]:
+                        val_size: float = VALIDATION_FRACTION, random_state: int = RANDOM_SEED) -> List[Split]:
     """(train, validation, test) positional indices in which each test set is made of whole groups.
 
     level : "site", "ecoregion" (``n_folds`` grouped folds: every group is in exactly one test
             set and no group is on both sides) or "biome", "database" (one fold per group).
-    The validation set is a stratified ``val_size`` share of the trees outside the held-out
-    groups, drawn as in ``make_outer_splits``; it is not grouped.
+    The validation set is made of whole groups as well (``grouped_validation_indices``), so that
+    training, validation and test data never share a group.
     """
-    groups = group_labels(X, level)
+    groups = group_labels(X, level).to_numpy()
     _, scheme = GROUPED_SPLIT_LEVELS[level]
     splitter = GroupKFold(n_splits=n_folds) if scheme == "kfold" else LeaveOneGroupOut()
-    strata = agb_strata(y, n_bins)
     X_dummy = np.zeros((len(y), 1))
     splits: List[Split] = []
-    for train_val_idx, test_idx in splitter.split(X_dummy, groups=groups.to_numpy()):
-        inner = StratifiedShuffleSplit(n_splits=1, test_size=val_size, random_state=random_state)
-        tr, va = next(inner.split(X_dummy[train_val_idx], strata.iloc[train_val_idx]))
-        train_idx, val_idx = np.sort(train_val_idx[tr]), np.sort(train_val_idx[va])
+    for fold, (train_val_idx, test_idx) in enumerate(splitter.split(X_dummy, groups=groups)):
+        in_val = grouped_validation_indices(groups[train_val_idx], val_size, seed=(random_state, fold))
+        train_idx, val_idx = np.sort(train_val_idx[~in_val]), np.sort(train_val_idx[in_val])
         test_idx = np.sort(test_idx)
         _check_split(train_idx, val_idx, test_idx)
-        held_out = set(groups.iloc[test_idx])
-        if held_out & set(groups.iloc[train_idx]) or held_out & set(groups.iloc[val_idx]):
-            raise ValueError("a held-out group also appears in the training or validation data")
+        parts = [set(groups[i]) for i in (train_idx, val_idx, test_idx)]
+        if parts[0] & parts[1] or parts[0] & parts[2] or parts[1] & parts[2]:
+            raise ValueError("a group appears in more than one of training, validation and test data")
         splits.append((train_idx, val_idx, test_idx))
     return splits
+
+
+def grouped_validation_indices(groups: np.ndarray, val_size: float, seed) -> np.ndarray:
+    """Boolean mask of the trees whose group is held out for validation.
+
+    The distinct groups are put in a seeded random order and taken one by one until they hold at
+    least ``val_size`` of the trees. At least one group is always left for training.
+    """
+    names, counts = np.unique(groups, return_counts=True)
+    if len(names) < 2:
+        raise ValueError("at least two groups are needed: one for training and one for validation")
+    order = np.random.default_rng(list(seed)).permutation(len(names))
+    target = val_size * len(groups)
+    chosen, total = [], 0
+    for i in order[:-1]:                                  # the last group in the order always stays in training
+        chosen.append(names[i])
+        total += counts[i]
+        if total >= target:
+            break
+    return np.isin(groups, chosen)
 
 
 def describe_grouped_splits(X: pd.DataFrame, splits: List[Split], level: str) -> pd.DataFrame:
@@ -123,6 +142,7 @@ def describe_grouped_splits(X: pd.DataFrame, splits: List[Split], level: str) ->
     for k, (tr, va, te) in enumerate(splits):
         held = sorted(set(groups.iloc[te]))
         rows.append({"fold": k, "train": len(tr), "validation": len(va), "test": len(te),
+                     "training_groups": groups.iloc[tr].nunique(), "validation_groups": groups.iloc[va].nunique(),
                      "groups_held_out": len(held), "held_out": held[0] if len(held) == 1 else ""})
     return pd.DataFrame(rows)
 

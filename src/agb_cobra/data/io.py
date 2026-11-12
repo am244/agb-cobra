@@ -37,7 +37,12 @@ PAPER_FILES = {
 
 
 def load_compiled(name_or_path: str = "harvest") -> pd.DataFrame:
-    """Load a compiled dataset by name ("harvest", "expanded", "raw") or by path."""
+    """Load a compiled dataset by name or by path.
+
+    "harvest"  : the destructive harvest dataset of the paper (felled and weighed trees, cleaned)
+    "expanded" : the expanded dataset (the destructive harvest dataset plus the studies of very large trees)
+    "raw"      : the four source databases combined, before cleaning
+    """
     p = Path(name_or_path)
     if not p.exists():
         root = data_root()

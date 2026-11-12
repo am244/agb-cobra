@@ -52,6 +52,8 @@ STUDIES_ALSO_IN_BAAD = [
 # Size filters applied in preprocessing (Jucker et al. 2022, Tallo)
 MIN_DBH_CM = 1.0
 MIN_HEIGHT_M = 1.3
+WORLDCLIM_NO_DATA_BELOW = -1e30      # WorldClim marks cells without data (sea) with about -3.4e38
+WOOD_DENSITY_UNIT_THRESHOLD = 10.0   # wood density above this cannot be in g per cubic cm: it is in kg per cubic metre
 
 # Biome code of "rock and ice / water" in Olson et al. (2001); such rows are dropped
 EXCLUDED_BIOME_CODE = 98

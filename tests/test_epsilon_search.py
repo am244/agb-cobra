@@ -62,3 +62,22 @@ def test_a_variant_needs_only_a_name_and_machines():
     v = Variant.from_config({"name": "x", "machines": "conventional"})
     assert len(v.machines) == 7 and v.alphas == [1, 2, 4, 6, 7] and v.epsilon.kind == "quantiles"
     assert list(v.machine_fractions) == [0.2] and v.dynamic is False
+
+
+def test_the_grid_is_fixed_and_an_end_of_grid_selection_is_reported():
+    """The candidates are exactly the configured quantiles; if the best one is at an end, the result says so."""
+    from agb_cobra.data.splits import make_outer_splits
+    from agb_cobra.experiment import Variant, run_fold
+    from test_features_and_experiment import synthetic_trees
+
+    X, y = synthetic_trees()
+    split = make_outer_splits(y, n_bins=5)[0]
+    machines = ["power_law_DBH", "power_law_log_DBH", "multiple_3"]
+    low = Variant.from_config({"name": "c", "machines": machines, "alpha": [1], "epsilon": {"quantiles": [0.0005, 0.001], "refine": 0}})
+    out = run_fold(0, split, X, y, [low], verbose=False)[0]
+    assert out.tuning["candidate"].nunique() == 2 and out.best["epsilon_at_end_of_grid"]
+    wide = Variant.from_config({"name": "c", "machines": machines, "alpha": [1], "epsilon": {"quantiles": [0.0005, 0.01, 0.1, 0.5, 0.999], "refine": 0}})
+    out = run_fold(0, split, X, y, [wide], verbose=False)[0]
+    assert out.tuning["candidate"].nunique() == 5 and not out.best["epsilon_at_end_of_grid"]
+    assert set(out.test_counts) == {"test_trees_without_neighbour", "test_trees_with_widened_epsilon"}
+    assert out.test_counts["test_trees_without_neighbour"] == int((out.predictions["cobra"] == 0).sum())

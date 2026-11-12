@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from agb_cobra.checkpoint import Checkpoint
 from agb_cobra.data.splits import make_outer_splits
 from agb_cobra.experiment import Variant, run_fold
 from test_features_and_experiment import synthetic_trees
@@ -49,15 +50,21 @@ def test_test_features_are_never_used_for_fitting_or_tuning(setup):
     assert np.array_equal(out.dl_index, ref.dl_index)
 
 
-def test_validation_labels_do_not_reach_the_tuning_machines(setup):
-    """During tuning the machines never see validation AGB: only the scores change with it."""
+def test_validation_labels_do_not_reach_the_tuning_machines(setup, tmp_path):
+    """During tuning the machines never see validation AGB: their predictions are unchanged, only the scores change."""
     X, y, split, variants, ref = setup
     y2 = y.copy()
     y2.iloc[split[1]] = y2.iloc[split[1]] * 3
-    out = run_fold(0, split, X, y2, variants, verbose=False)[0]
-    # same grid rows, same number of trees without a neighbour (a function of predictions only)
-    assert np.array_equal(out.tuning["zero_predictions"], ref.tuning["zero_predictions"])
-    assert not np.allclose(out.tuning["MAE"], ref.tuning["MAE"])
+    run_fold(0, split, X, y, variants, verbose=False, checkpoint=Checkpoint(tmp_path / "a"))
+    out = run_fold(0, split, X, y2, variants, verbose=False, checkpoint=Checkpoint(tmp_path / "b"))[0]
+    saved = sorted(p.name for p in (tmp_path / "a").glob("machines_tune_*.npz"))
+    assert saved                                              # the tuning-stage machines of every D_k share
+    for name in saved:
+        with np.load(tmp_path / "a" / name) as a, np.load(tmp_path / "b" / name) as b:
+            assert np.array_equal(a["dl_pred"], b["dl_pred"]) and np.array_equal(a["eval_pred"], b["eval_pred"]), name
+            assert np.array_equal(a["y_l"], b["y_l"])
+    first = lambda t: t[(t["stage"] == "coarse") & (t["candidate"] == 0)]["MAE"].to_numpy()
+    assert not np.allclose(first(out.tuning), first(ref.tuning))        # the same candidate scores differently
 
 
 def test_a_prediction_does_not_depend_on_the_other_test_trees(setup):

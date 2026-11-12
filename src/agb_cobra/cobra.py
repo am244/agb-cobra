@@ -98,6 +98,56 @@ def aggregate(test_pred: np.ndarray, dl_pred: np.ndarray, y_l: np.ndarray, epsil
     return pred
 
 
+def aggregate_alphas(test_pred: np.ndarray, dl_pred: np.ndarray, y_l: np.ndarray, epsilon: float, alphas: Sequence[int], *,
+                     dynamic: bool = False, schedule=DEFAULT_SCHEDULE) -> Dict[int, np.ndarray]:
+    """COBRA predictions for several values of alpha at once: {alpha: (n,) predictions}.
+
+    Gives exactly the predictions of ``aggregate`` called once per alpha. It is faster because the
+    work that does not depend on alpha is done once per test point: the distances between the
+    machines' predictions, and the number of machines that agree on each D_l point for a given
+    epsilon. Each alpha then only compares that count with its own threshold. With ``dynamic``,
+    each alpha widens epsilon as far as it needs; the counts of a widening step are reused.
+    """
+    test_pred = np.asarray(test_pred, dtype=float)
+    dl_pred = np.asarray(dl_pred, dtype=float)
+    y_l = np.asarray(y_l, dtype=float)
+    if test_pred.ndim == 1:
+        test_pred = test_pred[:, None]
+    n_machines, n = test_pred.shape
+    if dl_pred.shape[0] != n_machines:
+        raise ValueError(f"test_pred has {n_machines} machines but dl_pred has {dl_pred.shape[0]}")
+    alphas = list(dict.fromkeys(int(a) for a in alphas))
+    for alpha in alphas:
+        if not (1 <= alpha <= n_machines):
+            raise ValueError(f"alpha must be in 1..{n_machines}, got {alpha}")
+
+    pred = {alpha: np.zeros(n) for alpha in alphas}
+    for j in range(n):
+        distance = np.abs(dl_pred - test_pred[:, j][:, None])     # (M, l), shared by every alpha
+        agreeing = {}                                             # widening step -> machines agreeing on each D_l point
+
+        def count(step: int):
+            if step not in agreeing:
+                eps = float(epsilon) if step == 0 else expand_epsilon(float(epsilon), step, schedule)
+                agreeing[step] = None if eps is None else (distance <= eps).sum(axis=0)
+            return agreeing[step]
+
+        for alpha in alphas:
+            step = 0
+            while True:
+                c = count(step)
+                if c is None:                                     # the widening schedule is exhausted: prediction stays 0
+                    break
+                keep = c >= alpha
+                if keep.any():
+                    pred[alpha][j] = y_l[keep].mean()
+                    break
+                if not dynamic:
+                    break
+                step += 1
+    return pred
+
+
 class ExtendedCobra(Cobra):
     """pycobra's COBRA with the published ">= alpha" rule, arbitrary machines and delta-COBRA.
 
@@ -204,6 +254,13 @@ class ExtendedCobra(Cobra):
         if epsilon is None:
             raise ValueError("epsilon is not set")
         return aggregate(test_pred, self.dl_pred, self.y_l_, epsilon, alpha, dynamic=self.dynamic, return_info=info)
+
+    def aggregate_alphas(self, test_pred: np.ndarray, alphas: Sequence[int], epsilon: Optional[float] = None) -> Dict[int, np.ndarray]:
+        """COBRA predictions for several alphas in one pass; identical to ``aggregate`` called once per alpha."""
+        epsilon = self.epsilon if epsilon is None else epsilon
+        if epsilon is None:
+            raise ValueError("epsilon is not set")
+        return aggregate_alphas(test_pred, self.dl_pred, self.y_l_, epsilon, [self._alpha(a) for a in alphas], dynamic=self.dynamic)
 
     def pred(self, X, alpha, info=False):
         """Overrides :meth:`pycobra.cobra.Cobra.pred` (one point): '>= alpha' and optional widening."""

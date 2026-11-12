@@ -32,7 +32,7 @@ from typing import Callable, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from ..config import EXCLUDED_BIOME_CODE, METADATA_COLS, NCBI_PLANT_ROOT, STUDIES_ALSO_IN_BAAD, TAXON_CLASS, MIN_DBH_CM, MIN_HEIGHT_M, MISSING_FLAG_PREFIX, MISSING_INDICATORS, TARGET, TAXON_COLS
+from ..config import EXCLUDED_BIOME_CODE, METADATA_COLS, NCBI_PLANT_ROOT, STUDIES_ALSO_IN_BAAD, TAXON_CLASS, MIN_DBH_CM, MIN_HEIGHT_M, MISSING_FLAG_PREFIX, MISSING_INDICATORS, TARGET, TAXON_COLS, WOOD_DENSITY_UNIT_THRESHOLD, WORLDCLIM_NO_DATA_BELOW
 from ..features import normalise_taxon_names
 from .io import drop_redwood_studies
 
@@ -58,8 +58,17 @@ def normalise_missing_strings(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def drop_locations_without_climate(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop trees whose coordinates fall on a cell without climate data (sea, in the WorldClim grid)."""
+    bio = [c for c in df.columns if c.startswith("bio_")]
+    if not bio:
+        return df
+    return df[~(df[bio] < WORLDCLIM_NO_DATA_BELOW).any(axis=1)]
+
+
 def drop_unusable_locations(df: pd.DataFrame) -> pd.DataFrame:
-    """No biome, biome 98, altitude below sea level, or flagged height outlier."""
+    """Underwater locations (no biome, biome 98, altitude below sea level, no climate data) or flagged height outlier."""
+    df = drop_locations_without_climate(df)
     df = df.dropna(subset=["BIOME"])
     drop = (df["BIOME"] == EXCLUDED_BIOME_CODE) | (df["altitude_masl"] < 0)
     if "height_outlier" in df.columns:
@@ -93,12 +102,34 @@ def drop_studies_in_two_databases(df: pd.DataFrame, copies=STUDIES_ALSO_IN_BAAD)
     return df[~key.isin(list(copies))]
 
 
-def finalise(df: pd.DataFrame, ncbi=None) -> pd.DataFrame:
+def wood_density_in_g_per_cm3(df: pd.DataFrame) -> pd.DataFrame:
+    """Wood density of every tree in g per cubic centimetre.
+
+    BAAD records wood density in kg per cubic metre; ``compile.load_baad`` converts it. A table
+    compiled before that conversion existed still holds BAAD's values in kg per cubic metre:
+    those (BAAD rows above ``WOOD_DENSITY_UNIT_THRESHOLD``, which no wood reaches in g per cubic
+    centimetre) are divided by 1000 here. Applying this twice changes nothing.
+    """
+    if "wood_density" not in df.columns:
+        return df
+    df = df.copy()
+    old_unit = (df["database"] == "baad") & (df["wood_density"] > WOOD_DENSITY_UNIT_THRESHOLD)
+    df.loc[old_unit, "wood_density"] = df.loc[old_unit, "wood_density"] / 1000
+    return df
+
+
+def finalise(df: pd.DataFrame, ncbi=None, wd_reference: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """The last cleaning steps, which can also be applied to an already compiled dataset:
-    the NCBI class of each tree, lower-cased names, exact duplicates, studies in two databases."""
+    wood density in one unit, locations without climate data, the NCBI class of each tree,
+    lower-cased names, the wood-density fill-in (when ``wd_reference`` is given), exact duplicates,
+    studies in two databases."""
+    df = wood_density_in_g_per_cm3(df)
+    df = drop_locations_without_climate(df)
     if TAXON_CLASS not in df.columns:
         df = assign_taxon_class(df, ncbi)
     df = normalise_taxon_names(df)
+    if wd_reference is not None:
+        df = impute_wood_density(df, wd_reference)
     df = drop_duplicates_ignoring_metadata(df)
     df = drop_studies_in_two_databases(df)
     return df.reset_index(drop=True)
@@ -119,16 +150,41 @@ def load_wood_density_reference(path: Path) -> pd.DataFrame:
         return pyreadr.read_r(str(path))["wdData"]
 
 
+def _clean_name(names: pd.Series) -> pd.Series:
+    return names.astype("string").str.strip().str.lower()
+
+
 def impute_wood_density(df: pd.DataFrame, wd_reference: pd.DataFrame) -> pd.DataFrame:
-    """Species mean, then genus mean, then global mean (Chave et al. 2014; Réjou-Méchain et al. 2017)."""
+    """Fill every wood density that was not measured: species mean, then genus mean, then global mean.
+
+    The means come from the Global Wood Density database (Chave et al. 2014; Réjou-Méchain et al.
+    2017). The reference table holds the genus and the species epithet in separate columns, so
+    names are compared as lower-case "genus epithet". A tree whose species is only known to the
+    genus (e.g. "fraxinus spp") or is not in the table gets the mean of its genus; a tree whose
+    genus is not in the table gets the mean of the whole table.
+
+    A value counts as not measured when it is missing or, in a table that was filled in before,
+    when its ``_missing_wood_density`` flag is set; those are filled again, so the result does
+    not depend on an earlier fill-in.
+    """
     df = df.copy()
-    species_mean = wd_reference.groupby("species")["wd"].mean()
-    genus_mean = wd_reference.groupby("genus")["wd"].mean()
-    mask = df["species"].notna() & df["wood_density"].isna()
-    df.loc[mask, "wood_density"] = df.loc[mask, "species"].map(species_mean)
-    mask = df["genus"].notna() & df["wood_density"].isna()
-    df.loc[mask, "wood_density"] = df.loc[mask, "genus"].map(genus_mean)
-    df["wood_density"] = df["wood_density"].fillna(wd_reference["wd"].mean())
+    flag = MISSING_FLAG_PREFIX + "wood_density"
+    if flag in df.columns:
+        df.loc[df[flag].astype(bool), "wood_density"] = np.nan
+    ref_genus = _clean_name(wd_reference["genus"])
+    ref_binomial = ref_genus + " " + _clean_name(wd_reference["species"])
+    wd = wd_reference["wd"].astype(float)
+    species_mean = wd.groupby(ref_binomial.to_numpy()).mean()
+    genus_mean = wd.groupby(ref_genus.to_numpy()).mean()
+
+    species = _clean_name(df["species"])
+    genus = _clean_name(df["genus"]) if "genus" in df.columns else pd.Series(pd.NA, index=df.index, dtype="string")
+    genus = genus.fillna(species.str.split().str[0])            # no genus column value: the first word of the species
+    missing = df["wood_density"].isna()
+    df.loc[missing, "wood_density"] = species[missing].map(species_mean).astype(float)
+    missing = df["wood_density"].isna()
+    df.loc[missing, "wood_density"] = genus[missing].map(genus_mean).astype(float)
+    df["wood_density"] = df["wood_density"].fillna(float(wd.mean()))
     return df
 
 
@@ -235,9 +291,7 @@ def preprocess(raw: pd.DataFrame, wd_reference: Optional[pd.DataFrame] = None,
         df["species"] = df["species"].replace(MISSING_INDICATORS, np.nan)
         df = normalise_taxon_names(df)      # the infill returns capitalised names: lower-case again
     df = add_missing_indicators(df)
-    if wd_reference is not None:
-        df = impute_wood_density(df, wd_reference)
-    df = finalise(df)
+    df = finalise(df, wd_reference=wd_reference)
     log(f"final rows: {len(df)}")
     return df
 

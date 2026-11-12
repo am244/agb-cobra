@@ -42,12 +42,22 @@ def test_no_group_on_both_sides_and_every_tree_tested_once(data, level):
     tested = np.concatenate([s[2] for s in splits])
     assert sorted(tested) == list(range(len(y)))                      # each tree is in exactly one test set
     for train, val, test in splits:
-        held_out = set(groups.iloc[test])
-        assert not held_out & set(groups.iloc[train])
-        assert not held_out & set(groups.iloc[val])
+        g_train, g_val, g_test = (set(groups.iloc[i]) for i in (train, val, test))
+        assert not g_train & g_val and not g_train & g_test and not g_val & g_test   # no group in two parts
         assert len(train) + len(val) + len(test) == len(y)
-        assert not set(train) & set(val)
-        assert abs(len(val) / (len(train) + len(val)) - 0.10) < 0.01   # validation drawn as in the random splits
+        assert len(val) >= 0.10 * (len(train) + len(val))             # whole groups holding at least 10%
+        assert len(g_train) >= 1
+
+
+def test_validation_groups_stop_once_ten_percent_is_reached():
+    from agb_cobra.data.splits import grouped_validation_indices
+    groups = np.repeat(np.arange(50), 20)                             # 50 groups of 20 trees
+    mask = grouped_validation_indices(groups, 0.10, seed=(21, 0))
+    assert mask.sum() == 100 and len(set(groups[mask])) == 5
+    assert np.array_equal(mask, grouped_validation_indices(groups, 0.10, seed=(21, 0)))
+    assert not np.array_equal(mask, grouped_validation_indices(groups, 0.10, seed=(21, 1)))
+    two = grouped_validation_indices(np.array(["a"] * 5 + ["b"] * 5), 0.9, seed=(21, 0))
+    assert 0 < two.sum() < 10                                         # one group always stays for training
 
 
 def test_grouped_splits_are_reproducible_and_described(data):

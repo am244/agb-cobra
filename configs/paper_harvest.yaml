@@ -1,4 +1,8 @@
-# Experiments 1, 2 and 3.1 on the destructive-harvest dataset.
+# Experiments 1, 2 and 3.1 on the destructive harvest dataset.
+#
+# "harvest" is the short name of the destructive harvest dataset: trees that were felled and
+# weighed, without the studies of very large trees. "expanded" (configs/paper_expanded.yaml) is the
+# same dataset plus those studies.
 #
 # The three experiments differ ONLY in which machines are aggregated and in whether epsilon is
 # dynamic. Everything else is shared:

@@ -50,6 +50,7 @@ def load_baad(data_dir: Path) -> pd.DataFrame:
             "family": "family", "growingCondition": "growing_condition", "speciesMatched": "species"}
     df = df[list(keep)].rename(columns=keep)
     df["DBH_cm"] = df["DBH_cm"] * 100  # BAAD d.bh is in metres
+    df["wood_density"] = df["wood_density"] / 1000  # BAAD r.st is in kg per cubic metre; every other source is in g per cubic cm
     df["database"] = "baad"
     return df
 

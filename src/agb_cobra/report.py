@@ -1,12 +1,15 @@
 """Every table and figure of the paper, from the files a run writes.
 
 ``agb-run`` writes plain files into a results folder (fold_metrics.csv, hyperparameters.csv,
-tuning.csv, predictions_*.npz, tree_descriptors.csv, checkpoints/). The functions here read
-those files and return a table (DataFrame, with a LaTeX writer) or a matplotlib figure.
+tuning.csv, cost.csv, predictions_*.npz, tree_descriptors.csv, checkpoints/). The functions here
+read those files and return a table (DataFrame, with a LaTeX writer) or a figure.
 ``build_notebook`` writes and runs a notebook that calls them in the order of the paper and
 saves the paper's files into ``<results folder>/paper/``.
 
 Nothing here fits a model; a table or figure can be regenerated in seconds.
+
+Names, abbreviations and axis labels come from ``labels.py`` and the visual style from
+``style.py``, so that every table and figure uses the same words and the same colours.
 """
 from __future__ import annotations
 
@@ -17,20 +20,15 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from . import labels, style
 from .cobra import aggregate
 from .config import ALLOMETRIC_MACHINES, DISPLAY_NAMES, ML_MACHINES
 from .evaluation import METRICS, mae, mbe, rmse
 
-# Okabe-Ito palette (distinguishable with colour-vision deficiency)
-PALETTE = {"black": "#000000", "orange": "#E69F00", "sky": "#56B4E9", "green": "#009E73", "yellow": "#F0E442",
-           "blue": "#0072B2", "vermillion": "#D55E00", "purple": "#CC79A7"}
-VARIANT_LABELS = {"cobra_conventional": "COBRA-conventional", "cobra_combined": "COBRA-combined",
-                  "delta_cobra": r"$\delta$-COBRA", "delta_cobra_expanded": r"$\delta$-COBRA"}
-VARIANT_COLOURS = {"cobra_conventional": PALETTE["orange"], "cobra_combined": PALETTE["sky"],
-                   "delta_cobra": PALETTE["vermillion"], "delta_cobra_expanded": PALETTE["vermillion"]}
-AGB_CLASSES = [0, 10, 100, 1000, 10000, np.inf]
-AGB_CLASS_LABELS = ["<10", "10-100", "100-1,000", "1,000-10,000", ">10,000"]
-DBH_CLASSES = [1, 10, 20, 40, 60, 100, np.inf]
+VARIANT_LABELS = labels.VARIANTS
+BMA_LABELS = labels.BMA
+SPLIT_LABELS = labels.SPLITS
+AGB_CLASSES, AGB_CLASS_LABELS = labels.AGB_CLASSES
 
 
 # ------------------------------------------------------------------------------------------------
@@ -83,9 +81,6 @@ def _mean_std(values: pd.Series, decimals: int = 2) -> str:
     return f"{values.mean():.{decimals}f} $\\pm$ {values.std():.{decimals}f}"
 
 
-BMA_LABELS = {"cobra_conventional": "BMA (conventional models)", "cobra_combined": "BMA (all models)"}
-
-
 def reference_variant(run: Run) -> str:
     """The variant whose fitted machines give the underlying-model rows: delta-COBRA if present.
 
@@ -113,7 +108,7 @@ def results_table(run: Run) -> pd.DataFrame:
         return {"group": group, "model": label, **{f"{k} mean": sub[k].mean() for k in METRICS}, **{f"{k} std": sub[k].std() for k in METRICS}}
 
     rows = []
-    for group, names in [("Conventional allometric models", ALLOMETRIC_MACHINES), ("Tree-based machine learning models", ML_MACHINES)]:
+    for group, names in [(labels.GROUPS["conventional"], ALLOMETRIC_MACHINES), (labels.GROUPS["ml"], ML_MACHINES)]:
         for m in names:
             sub = fm[fm["model"] == m]
             if sub.empty:
@@ -124,14 +119,10 @@ def results_table(run: Run) -> pd.DataFrame:
     for v in bma_variants:
         sub = fm[(fm["variant"] == v) & (fm["model"] == "bma")]
         if not sub.empty:
-            rows.append(row("Bayesian model averaging", BMA_LABELS.get(v, "BMA (all models)"), sub))
+            rows.append(row(labels.GROUPS["bma"], BMA_LABELS.get(v, labels.BMA_DEFAULT), sub))
     for v in run.variants:
-        rows.append(row("COBRA variants", VARIANT_LABELS.get(v, v), fm[(fm["variant"] == v) & (fm["model"] == "cobra")]))
+        rows.append(row(labels.GROUPS["cobra"], VARIANT_LABELS.get(v, v), fm[(fm["variant"] == v) & (fm["model"] == "cobra")]))
     return pd.DataFrame(rows)
-
-
-SPLIT_LABELS = {None: "Random (reference)", "site": "Site held out", "ecoregion": "Ecoregion held out",
-                "biome": "Biome held out", "database": "Database held out"}
 
 
 def grouped_split_table(runs: Sequence[Run]) -> pd.DataFrame:
@@ -148,10 +139,10 @@ def grouped_split_table(runs: Sequence[Run]) -> pd.DataFrame:
         scheme = run.config.get("held_out")
         for variant in run.variants:
             pred = run.predictions(variant)
-            for column, label in (("cobra", variant), ("bma", BMA_LABELS.get(variant))):
+            for column, label in (("cobra", VARIANT_LABELS.get(variant, variant)), ("bma", BMA_LABELS.get(variant))):
                 if label is None or column not in pred:
                     continue
-                row = {"dataset": run.dataset, "scheme": SPLIT_LABELS.get(scheme, scheme), "model": label,
+                row = {"dataset": labels.dataset_label(run.dataset), "scheme": SPLIT_LABELS.get(scheme, scheme), "model": label,
                        "folds": pred["repeat"].nunique(), "test trees": len(pred)}
                 row.update({name: fn(pred["y"], pred[column]) for name, fn in METRICS.items()})
                 rows.append(row)
@@ -164,39 +155,49 @@ def grouped_split_table(runs: Sequence[Run]) -> pd.DataFrame:
 
 
 def cost_table(run: Run) -> pd.DataFrame:
-    """Seconds to fit and milliseconds to predict one tree, per model: median over repeats.
+    """Computational cost per model: median over repeats of the wall-clock time, on one machine.
 
-    Machines: fitting on D_k of the final refit (reference variant). COBRA variants: the whole
-    hyperparameter search, and aggregation of the test set. BMA: the EM algorithm on D_l.
+    Columns
+    -------
+    Trees used to fit : number of trees the fitting step works on
+    Fit (s)           : seconds to fit, once
+    Predict (ms per tree) : seconds to predict the test set, divided by the number of test trees
+
+    What "fit" and "predict" mean for each kind of row
+    --------------------------------------------------
+    underlying model : fit = training the model on D_k; predict = the model's own prediction
+    BMA              : fit = the EM algorithm on the models' predictions for D_l; predict = the
+                       weighted average. Both exclude the underlying models' own times.
+    COBRA variant    : fit = the hyperparameter search over (epsilon, alpha) on the validation set;
+                       predict = the aggregation step (searching D_l for each test tree).
+                       Both exclude the underlying models' own times.
+    The full cost of BMA or COBRA is therefore its own row plus the rows of its underlying models.
     """
-    if run.cost is None:
+    if run.cost is None or run.cost.empty:
         return pd.DataFrame()
     c = run.cost.copy()
     c["predict_ms_per_tree"] = 1000 * c["predict_s"] / c["n_predict"]
     ref = reference_variant(run)
+
+    def row(group, label, sub):
+        return {"group": group, "model": label, "Trees used to fit": int(sub["n_fit"].median()),
+                "Fit (s)": sub["fit_s"].median(), "Predict (ms per tree)": sub["predict_ms_per_tree"].median()}
+
     rows = []
-    for m in ALLOMETRIC_MACHINES + ML_MACHINES:
-        sub = c[(c["model"] == m) & (c["variant"] == ref)]
-        if not sub.empty:
-            rows.append({"model": DISPLAY_NAMES[m], "trees fitted on": int(sub["n_fit"].median()), "fit (s)": sub["fit_s"].median(), "predict (ms per tree)": sub["predict_ms_per_tree"].median()})
+    for group, names in [(labels.GROUPS["conventional"], ALLOMETRIC_MACHINES), (labels.GROUPS["ml"], ML_MACHINES)]:
+        for m in names:
+            sub = c[(c["model"] == m) & (c["variant"] == ref)]
+            if not sub.empty:
+                rows.append(row(group, DISPLAY_NAMES[m], sub))
     for v in [v for v in run.variants if v in BMA_LABELS] or [ref]:
         sub = c[(c["model"] == "bma") & (c["variant"] == v)]
         if not sub.empty:
-            rows.append({"model": BMA_LABELS.get(v, "BMA (all models)"), "trees fitted on": int(sub["n_fit"].median()), "fit (s)": sub["fit_s"].median(), "predict (ms per tree)": sub["predict_ms_per_tree"].median()})
+            rows.append(row(labels.GROUPS["bma"], BMA_LABELS.get(v, labels.BMA_DEFAULT), sub))
     for v in run.variants:
         sub = c[(c["model"] == "cobra") & (c["variant"] == v)]
         if not sub.empty:
-            rows.append({"model": VARIANT_LABELS.get(v, v), "trees fitted on": int(sub["n_fit"].median()), "fit (s)": sub["fit_s"].median(), "predict (ms per tree)": sub["predict_ms_per_tree"].median()})
+            rows.append(row(labels.GROUPS["cobra"], VARIANT_LABELS.get(v, v), sub))
     return pd.DataFrame(rows)
-
-
-def cost_table_latex(table: pd.DataFrame, caption: str, label: str) -> str:
-    lines = ["\\begin{table}[t]", "\\centering", "\\small", "\\begin{tabular}{l r r r}", "\\toprule",
-             "\\textbf{Model} & \\textbf{Trees used to fit} & \\textbf{Fit (s)} & \\textbf{Predict (ms per tree)} \\\\", "\\midrule"]
-    for _, r in table.iterrows():
-        lines.append(f"{r['model']} & {int(r['trees fitted on']):,} & {r['fit (s)']:.2f} & {r['predict (ms per tree)']:.3f} \\\\")
-    lines += ["\\bottomrule", "\\end{tabular}", f"\\caption{{{caption}}}", f"\\label{{{label}}}", "\\end{table}"]
-    return "\n".join(lines)
 
 
 def bma_weights(run: Run) -> pd.DataFrame:
@@ -204,6 +205,8 @@ def bma_weights(run: Run) -> pd.DataFrame:
     if run.bma_weights is None or run.bma_weights.empty:
         return pd.DataFrame()
     w = run.bma_weights.groupby(["variant", "model"], sort=False)["weight"].mean().unstack("variant")
+    w = w[[v for v in w.columns if v in BMA_LABELS] or [reference_variant(run)]]   # delta-COBRA combines the same models as COBRA-combined
+    w = w.reindex([m for m in ALLOMETRIC_MACHINES + ML_MACHINES if m in w.index])
     w.index = [DISPLAY_NAMES.get(m, m) for m in w.index]
     return w
 
@@ -220,7 +223,7 @@ def results_table_latex(table: pd.DataFrame, caption: str, label: str) -> str:
             for k in METRICS:
                 cell = f"{r[f'{k} mean']:.2f} $\\pm$ {r[f'{k} std']:.2f}"
                 cells.append(f"\\textbf{{{cell}}}" if best[k] == i else cell)
-            lines.append(f"{r['model']} & " + " & ".join(cells) + " \\\\")
+            lines.append(f"{labels.latex(r['model'])} & " + " & ".join(cells) + " \\\\")
     lines += ["\\bottomrule", "\\end{tabularx}", f"\\caption{{{caption}}}", f"\\label{{{label}}}", "\\end{table*}"]
     return "\n".join(lines)
 
@@ -238,7 +241,8 @@ def selected_hyperparameters(runs: Sequence[Run]) -> pd.DataFrame:
     h = pd.concat(frames, ignore_index=True)
     h["repeat"] = h["fold"] + 1
     h["alpha (k/M)"] = [alpha_label(int(a), int(m)) for a, m in zip(h["alpha"], h["M"])]
-    return h[["dataset", "variant", "repeat", "epsilon", "alpha (k/M)", "alpha", "M"]]
+    extra = [c for c in ("epsilon_at_end_of_grid", "test_trees_without_neighbour", "test_trees_with_widened_epsilon") if c in h.columns]
+    return h[["dataset", "variant", "repeat", "epsilon", "alpha (k/M)", "alpha", "M"] + extra]
 
 
 def alpha_label(count: int, n_machines: int) -> str:
@@ -252,16 +256,55 @@ def selected_hyperparameters_latex(table: pd.DataFrame, caption: str, label: str
     for (dataset, variant), sub in table.groupby(["dataset", "variant"], sort=False):
         lines.append("\\midrule")
         for n, (_, r) in enumerate(sub.iterrows()):
-            name = f"{VARIANT_LABELS.get(variant, variant)} ({dataset})" if n == 0 else ""
+            name = f"{labels.latex(VARIANT_LABELS.get(variant, variant))} ({labels.dataset_label(dataset).lower()})" if n == 0 else ""
             lines.append(f"{name} & {int(r['repeat'])} & {r['epsilon']:.3g} & ${r['alpha (k/M)']}$ \\\\")
     lines += ["\\bottomrule", "\\end{tabular}", f"\\caption{{{caption}}}", f"\\label{{{label}}}", "\\end{table}"]
     return "\n".join(lines)
 
 
-def metrics_by_agb_class(run: Run, models: Optional[Dict[str, str]] = None) -> pd.DataFrame:
-    """MAE and relative bias by class of true AGB, test predictions pooled over repeats.
+def cost_table_latex(table: pd.DataFrame, caption: str, label: str) -> str:
+    lines = ["\\begin{table}[t]", "\\centering", "\\small", "\\begin{tabular}{l r r r}", "\\toprule",
+             "\\textbf{Model} & \\textbf{Trees used to fit} & \\textbf{Fit (s)} & \\textbf{Predict (ms per tree)} \\\\"]
+    for group, sub in table.groupby("group", sort=False):
+        lines += ["\\midrule", f"\\multicolumn{{4}}{{l}}{{\\textit{{{group}}}}} \\\\"]
+        for _, r in sub.iterrows():
+            lines.append(f"{labels.latex(r['model'])} & {int(r['Trees used to fit']):,} & {r['Fit (s)']:.2f} & {r['Predict (ms per tree)']:.3f} \\\\")
+    lines += ["\\bottomrule", "\\end{tabular}", f"\\caption{{{caption}}}", f"\\label{{{label}}}", "\\end{table}"]
+    return "\n".join(lines)
 
-    models : label -> "variant:column", e.g. {"delta-COBRA": "delta_cobra:cobra", "GBDT": "delta_cobra:boosting_regressor"}
+
+def experiment_summary(runs: Sequence[Run]) -> pd.DataFrame:
+    """The experiments side by side with their benchmarks: mean and standard deviation over repeats (kg).
+
+    For each experiment: the COBRA variant, the BMA baseline on the same underlying models, and the
+    best single underlying model of that collective (lowest mean MAE).
+    """
+    rows = []
+    for run in runs:
+        fm = run.fold_metrics
+        for v in run.variants:
+            sub = fm[fm["variant"] == v]
+            machines = sub[~sub["model"].isin(["cobra", "bma"])]
+            best = machines.groupby("model")["MAE"].mean().idxmin()
+            for kind, model, label in (("COBRA variant", "cobra", VARIANT_LABELS.get(v, v)),
+                                       ("BMA baseline", "bma", "BMA (same underlying models)"),
+                                       ("Best underlying model", best, DISPLAY_NAMES.get(best, best))):
+                m = sub[sub["model"] == model]
+                if m.empty:
+                    continue
+                row = {"Experiment": labels.EXPERIMENTS.get(v, v), "Dataset": labels.dataset_label(run.dataset), "Row": kind,
+                       "Model": label, "Underlying models (M)": machines["model"].nunique(), "Repeats": m["fold"].nunique()}
+                for k in METRICS:
+                    row[f"{k} mean"], row[f"{k} std"] = m[k].mean(), m[k].std()
+                rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def metrics_by_agb_class(run: Run, models: Optional[Dict[str, str]] = None) -> pd.DataFrame:
+    """MAE and MBE by class of observed AGB, test predictions pooled over repeats.
+
+    models : label -> "variant:column", e.g. {"δ-COBRA": "delta_cobra:cobra", "GBDT": "delta_cobra:boosting_regressor"}
+    The relative MBE is the MBE of the class divided by the mean observed AGB of the class, in percent.
     """
     models = models or default_models(run)
     rows = []
@@ -270,13 +313,13 @@ def metrics_by_agb_class(run: Run, models: Optional[Dict[str, str]] = None) -> p
         p = run.predictions(variant)
         cls = pd.cut(p["y"], AGB_CLASSES, labels=AGB_CLASS_LABELS, right=False)
         for c, sub in p.groupby(cls, observed=True):
-            rows.append({"model": label, "AGB class (kg)": c, "n": len(sub), "MAE": mae(sub["y"], sub[column]),
-                         "MBE": mbe(sub["y"], sub[column]), "MBE % of mean AGB": 100 * mbe(sub["y"], sub[column]) / sub["y"].mean()})
+            rows.append({"model": label, "spec": spec, labels.OBSERVED_AGB_CLASS: c, "n": len(sub), "MAE": mae(sub["y"], sub[column]),
+                         "MBE": mbe(sub["y"], sub[column]), labels.RELATIVE_MBE: 100 * mbe(sub["y"], sub[column]) / sub["y"].mean()})
     return pd.DataFrame(rows)
 
 
 def default_models(run: Run) -> Dict[str, str]:
-    """The COBRA variants of the run plus three representative machines (as in the paper's error-versus-size figure)."""
+    """The COBRA variants of the run plus three representative underlying models (GBDT, Random Forest, Multiple-log-DBH)."""
     models = {VARIANT_LABELS.get(v, v): f"{v}:cobra" for v in run.variants}
     widest = max(run.variants, key=lambda v: run.fold_metrics[run.fold_metrics["variant"] == v]["model"].nunique())
     have = set(run.fold_metrics[run.fold_metrics["variant"] == widest]["model"])
@@ -286,44 +329,41 @@ def default_models(run: Run) -> Dict[str, str]:
     return models
 
 
+SIZE_VARIABLES = {  # column -> (axis label, class edges, class labels)
+    "DBH_cm": (labels.DBH, *labels.DBH_CLASSES),
+    "height_m": (labels.H, *labels.H_CLASSES),
+    "AGB_kg": (labels.AGB, *labels.AGB_CLASSES),
+}
+
+
 def sample_counts(data: pd.DataFrame) -> pd.DataFrame:
-    """Number of trees by DBH class (rows) and AGB range (columns)."""
-    dbh = pd.cut(data["DBH_cm"], DBH_CLASSES, right=False, labels=["1-10", "10-20", "20-40", "40-60", "60-100", ">100"])
-    agb = pd.cut(data["AGB_kg"], AGB_CLASSES, right=False, labels=AGB_CLASS_LABELS)
-    return pd.crosstab(dbh, agb, margins=True, margins_name="Total", dropna=False)
+    """Number and share of trees in each class of DBH, H and AGB (one row per variable and class)."""
+    rows = []
+    for column, (label, edges, names) in SIZE_VARIABLES.items():
+        counts = pd.cut(data[column], edges, labels=names, right=False).value_counts(sort=False)
+        for name, n in counts.items():
+            rows.append({"Variable": label, "Class": name, labels.N_TREES: int(n), "Share of trees (%)": 100 * n / len(data)})
+    return pd.DataFrame(rows)
 
 
 # ------------------------------------------------------------------------------------------------
 # figures
 # ------------------------------------------------------------------------------------------------
-def _plt():
-    import matplotlib
-    import matplotlib.pyplot as plt
-
-    matplotlib.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "figure.dpi": 120,
-                                "savefig.dpi": 300, "savefig.bbox": "tight"})
-    return plt
-
-
 def fig_sample_distribution(data: pd.DataFrame):
-    """Tree size and biomass of the sample: DBH against AGB (log scales) with the two distributions in the margins."""
-    plt = _plt()
-    fig = plt.figure(figsize=(6.2, 5.2))
-    gs = fig.add_gridspec(2, 2, width_ratios=(4, 1.1), height_ratios=(1.1, 4), wspace=0.04, hspace=0.04)
-    ax, top, right = fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[1, 1])
-    x, y = data["DBH_cm"].to_numpy(float), data["AGB_kg"].to_numpy(float)
-    ok = (x > 0) & (y > 0)
-    hb = ax.hexbin(x[ok], y[ok], xscale="log", yscale="log", gridsize=45, bins="log", cmap="viridis", mincnt=1, linewidths=0)
-    ax.set_xlabel("Diameter at breast height (cm)")
-    ax.set_ylabel("Above-ground biomass (kg)")
-    xb = np.logspace(np.log10(x[ok].min()), np.log10(x[ok].max()), 40)
-    yb = np.logspace(np.log10(y[ok].min()), np.log10(y[ok].max()), 40)
-    top.hist(x[ok], bins=xb, color=PALETTE["blue"])
-    top.set_xscale("log"); top.set_xlim(ax.get_xlim()); top.tick_params(labelbottom=False); top.set_ylabel("Trees")
-    right.hist(y[ok], bins=yb, orientation="horizontal", color=PALETTE["blue"])
-    right.set_yscale("log"); right.set_ylim(ax.get_ylim()); right.tick_params(labelleft=False); right.set_xlabel("Trees")
-    cax = ax.inset_axes([0.05, 0.9, 0.38, 0.03])
-    fig.colorbar(hb, cax=cax, orientation="horizontal", label="Trees per cell")
+    """Number of trees by class of DBH, H and AGB (one panel each)."""
+    plt, _ = style.apply()
+    counts = sample_counts(data)
+    fig, axes = plt.subplots(1, 3, figsize=(style.FULL_WIDTH, 2.6), sharex=True)
+    for ax, (label, sub) in zip(axes, counts.groupby("Variable", sort=False)):
+        bars = ax.barh(sub["Class"].astype(str), sub[labels.N_TREES], color=style.SINGLE, height=0.7)
+        ax.bar_label(bars, labels=[f"{n:,}" for n in sub[labels.N_TREES]], padding=3, fontsize=7.5, color=style.INK_SECONDARY)
+        ax.set_title(label); ax.set_xlabel(labels.N_TREES)
+        ax.invert_yaxis()                                           # smallest class at the top
+        ax.tick_params(axis="y", length=0); ax.spines["left"].set_visible(False)
+        style.grid(ax, "x"); style.thousands(ax, "x")
+        ax.margins(x=0.2)
+        ax.locator_params(axis="x", nbins=4)
+    fig.tight_layout(w_pad=1.5)
     return fig
 
 
@@ -340,168 +380,441 @@ def find_land_shapefile() -> Optional[Path]:
     return next((c for c in candidates if c.exists()), None)
 
 
-def fig_sample_map(data: pd.DataFrame, coastline: Optional[Path] = None):
-    """Sample locations by source database; marker area grows with the number of trees at a location."""
-    plt = _plt()
-    fig, ax = plt.subplots(figsize=(7, 3.6))
+def _draw_land(ax, coastline: Optional[Path]):
     coastline = Path(coastline) if coastline is not None else find_land_shapefile()
-    if coastline is not None and coastline.exists():
-        try:                                   # land outline (Natural Earth 1:110m), drawn with pyshp
-            import shapefile
+    if coastline is None or not coastline.exists():
+        return
+    try:                                       # land outline (Natural Earth 1:110m), drawn with pyshp
+        import shapefile
+    except ImportError:
+        return
+    for shape in shapefile.Reader(str(coastline)).shapes():
+        pts = np.asarray(shape.points)
+        bounds = list(shape.parts) + [len(pts)]
+        for i, j in zip(bounds[:-1], bounds[1:]):
+            ax.fill(pts[i:j, 0], pts[i:j, 1], facecolor=style.LAND, edgecolor="none", zorder=0)
 
-            for shape in shapefile.Reader(str(coastline)).shapes():
-                pts = np.asarray(shape.points)
-                bounds = list(shape.parts) + [len(pts)]
-                for i, j in zip(bounds[:-1], bounds[1:]):
-                    ax.fill(pts[i:j, 0], pts[i:j, 1], facecolor="#eeeeee", edgecolor="#bbbbbb", linewidth=0.3, zorder=0)
-        except ImportError:
-            pass
-    names = {"baad": "BAAD", "chave_df": "Chave et al. (2014)", "FIA_df": "Legacy Tree Data", "sch_df": "Schepaschenko et al. (2017)"}
-    colours = [PALETTE["vermillion"], PALETTE["green"], PALETTE["blue"], PALETTE["orange"]]
-    for (db, sub), c in zip(data.groupby("database"), colours):
-        n = sub.groupby(["longitude", "latitude"]).size().reset_index(name="n")
-        ax.scatter(n["longitude"], n["latitude"], s=4 + 6 * np.sqrt(n["n"]), color=c, alpha=0.6, linewidths=0, label=names.get(db, db))
-    ax.set_xlim(-180, 180); ax.set_ylim(-60, 85); ax.set_xlabel("Longitude"); ax.set_ylabel("Latitude")
-    ax.legend(frameon=False, fontsize=7, loc="lower left", markerscale=0.6)
+
+def sample_sites(data: pd.DataFrame) -> pd.DataFrame:
+    """One row per site (coordinates rounded to 0.1 degree) and source database, with its number of trees."""
+    from .data.splits import site_labels
+
+    d = data.assign(site=site_labels(data))
+    return d.groupby(["database", "site"], as_index=False).agg(longitude=("longitude", "mean"), latitude=("latitude", "mean"),
+                                                                trees=("site", "size"))
+
+
+def fig_sample_map(data: pd.DataFrame, coastline: Optional[Path] = None):
+    """Where the trees were sampled: one panel per source database, one dot per site (all dots the same size)."""
+    plt, _ = style.apply()
+    sites = sample_sites(data)
+    order = [d for d in labels.DATABASES if d in set(sites["database"])]
+    fig, axes = plt.subplots(2, 2, figsize=(style.FULL_WIDTH, 3.9), sharex=True, sharey=True)
+    for ax, db in zip(axes.ravel(), order):
+        sub = sites[sites["database"] == db]
+        _draw_land(ax, coastline)
+        ax.scatter(sub["longitude"], sub["latitude"], s=7, color=style.SINGLE, alpha=0.85, linewidths=0, zorder=2)
+        ax.set_title(labels.DATABASES[db])
+        ax.text(1.0, 1.03, f"{len(sub):,} sites · {int(sub['trees'].sum()):,} trees", transform=ax.transAxes, ha="right",
+                va="bottom", fontsize=7.5, color=style.INK_SECONDARY)
+        ax.set_xlim(-170, 180); ax.set_ylim(-58, 80); ax.set_aspect("equal")
+        ax.set_xticks([]); ax.set_yticks([])
+        for side in ("left", "bottom"):
+            ax.spines[side].set_visible(False)
+    for ax in axes.ravel()[len(order):]:
+        ax.set_visible(False)
+    fig.tight_layout(h_pad=1.0, w_pad=0.8)
+    return fig
+
+
+def _comparison_rows(run: Run) -> pd.DataFrame:
+    """results_table with a colour and marker per row and a vertical position (groups separated by a header row)."""
+    t = results_table(run)
+    colour_of = {VARIANT_LABELS.get(v, v): style.VARIANT_COLOURS.get(v, style.BLUE) for v in run.variants}
+    marker_of = {VARIANT_LABELS.get(v, v): style.VARIANT_MARKERS.get(v, "o") for v in run.variants}
+    rows, y = [], 0
+    for group, sub in t.groupby("group", sort=False):
+        rows.append({"y": y, "header": group}); y += 1
+        for _, r in sub.iterrows():
+            is_cobra, is_bma = group == labels.GROUPS["cobra"], group == labels.GROUPS["bma"]
+            rows.append({**r.to_dict(), "y": y, "header": None,
+                         "colour": colour_of.get(r["model"], style.BLUE) if is_cobra else style.BASELINE if is_bma else style.CONTEXT,
+                         "marker": marker_of.get(r["model"], "o") if is_cobra else "D" if is_bma else "o"})
+            y += 1
+    return pd.DataFrame(rows)
+
+
+def fig_model_comparison(run: Run):
+    """Every model of a run side by side: RMSE, MAE and MBE, mean over repeats with one standard deviation.
+
+    RMSE and MAE are on a logarithmic axis (they span two orders of magnitude); MBE is on a linear
+    axis with a line at zero. COBRA variants are in colour, the BMA baseline in dark grey and the
+    underlying models in mid grey.
+    """
+    plt, _ = style.apply()
+    rows = _comparison_rows(run)
+    models = rows[rows["header"].isna()]
+    fig, axes = plt.subplots(1, 3, figsize=(style.FULL_WIDTH, 0.5 + 0.215 * len(rows)), sharey=True)
+    for ax, metric in zip(axes, METRICS):
+        for _, r in models.iterrows():
+            ax.errorbar(r[f"{metric} mean"], r["y"], xerr=r[f"{metric} std"], fmt=r["marker"], color=r["colour"], markersize=5,
+                        elinewidth=1.1, capsize=0, zorder=3)
+        if metric == "MBE":
+            ax.axvline(0, color=style.AXIS, linewidth=0.9, zorder=1)
+            style.thousands(ax, "x")
+        else:
+            style.log_axis(ax, "x", subs=(1, 2, 5))
+        ax.set_xlabel(labels.METRICS[metric])
+        style.grid(ax, "x")
+        ax.tick_params(axis="y", length=0)
+        ax.spines["left"].set_visible(False)
+    ax = axes[0]
+    ax.set_yticks(models["y"]); ax.set_yticklabels(models["model"])
+    ax.set_ylim(rows["y"].max() + 0.6, -0.6)
+    for _, r in rows[rows["header"].notna()].iterrows():
+        ax.text(-0.02, r["y"], r["header"], transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=8,
+                fontweight="bold", color=style.INK, clip_on=False)
+    for label, r in zip(ax.get_yticklabels(), models.itertuples()):
+        if r.colour not in (style.CONTEXT,):
+            label.set_color(style.INK)
+    fig.tight_layout(w_pad=1.0)
     return fig
 
 
 def fig_error_vs_size(run: Run, models: Optional[Dict[str, str]] = None):
-    """MAE (log scale) and bias as a percentage of the class mean, by class of true AGB."""
-    plt = _plt()
+    """MAE (logarithmic axis) and relative MBE by class of observed AGB, test predictions pooled over repeats."""
+    plt, _ = style.apply()
     t = metrics_by_agb_class(run, models)
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3))
-    colours = [PALETTE["orange"], PALETTE["sky"], PALETTE["vermillion"], PALETTE["black"], PALETTE["green"], PALETTE["purple"]]
-    markers = ["o", "s", "D", "^", "v", "x"]
-    for (label, sub), c, mk in zip(t.groupby("model", sort=False), colours, markers):
-        axes[0].plot(sub["AGB class (kg)"].astype(str), sub["MAE"], marker=mk, color=c, label=label, linewidth=1.2, markersize=4)
-        axes[1].plot(sub["AGB class (kg)"].astype(str), sub["MBE % of mean AGB"], marker=mk, color=c, linewidth=1.2, markersize=4)
-    axes[0].set_yscale("log"); axes[0].set_ylabel("Mean absolute error (kg)"); axes[1].set_ylabel("Mean bias (% of class mean AGB)")
-    axes[1].axhline(0, color="#999999", linewidth=0.6)
+    fig, axes = plt.subplots(1, 2, figsize=(style.FULL_WIDTH, 3.0))
+    n_context = 0
+    for (label, spec), sub in t.groupby(["model", "spec"], sort=False):
+        variant, column = spec.split(":")
+        if column == "cobra":
+            kw = dict(color=style.VARIANT_COLOURS.get(variant, style.BLUE), marker=style.VARIANT_MARKERS.get(variant, "o"), zorder=3)
+        else:
+            kw = dict(color=style.CONTEXT, marker=style.CONTEXT_MARKERS[n_context], dashes=style.CONTEXT_DASHES[n_context],
+                      linewidth=1.1, markersize=4.5, zorder=2)
+            n_context += 1
+        x = sub[labels.OBSERVED_AGB_CLASS].astype(str)
+        axes[0].plot(x, sub["MAE"], label=label, **kw)
+        axes[1].plot(x, sub[labels.RELATIVE_MBE], label=label, **kw)
+    style.log_axis(axes[0], "y"); axes[0].set_ylabel(labels.METRICS["MAE"])
+    axes[1].set_ylabel(labels.RELATIVE_MBE)
+    axes[1].axhline(0, color=style.AXIS, linewidth=0.9, zorder=1)
     for ax in axes:
-        ax.set_xlabel("True AGB (kg)"); ax.tick_params(axis="x", labelsize=7)
-    axes[0].legend(frameon=False, fontsize=7)
-    fig.tight_layout()
+        ax.set_xlabel(labels.OBSERVED_AGB_CLASS); ax.tick_params(axis="x", labelsize=7.5); style.grid(ax)
+    handles, names = axes[0].get_legend_handles_labels()
+    fig.legend(handles, names, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.01), columnspacing=2.0, handletextpad=0.6)
+    fig.tight_layout(rect=(0, 0.12, 1, 1), w_pad=2.0)
     return fig
 
 
-def fig_actual_vs_predicted(run: Run):
-    """Observed against predicted AGB for each COBRA variant, test predictions pooled over repeats."""
-    plt = _plt()
-    fig, axes = plt.subplots(1, len(run.variants), figsize=(3.1 * len(run.variants), 3), sharex=True, sharey=True, squeeze=False)
+def fig_observed_vs_predicted(run: Run, log_axes: bool = False):
+    """Observed against predicted AGB for each COBRA variant, test predictions pooled over repeats.
+
+    log_axes=False (the paper's figure): linear axes, with the smallest convex polygon that contains
+    all points. log_axes=True: logarithmic axes, which show the small trees; no polygon.
+    """
+    plt, _ = style.apply()
+    n = len(run.variants)
+    fig, axes = plt.subplots(1, n, figsize=(min(style.FULL_WIDTH, 2.6 * n + 0.6), 2.9), sharex=True, sharey=True, squeeze=False)
+    preds = {v: run.predictions(v) for v in run.variants}
+    top = max(max(p["y"].max(), p["cobra"].max()) for p in preds.values())
+    low = min(p["y"][p["y"] > 0].min() for p in preds.values())
+    if log_axes:                                # limits first, on every (shared) axis, then the logarithmic scale
+        for ax in axes[0]:
+            ax.set_xlim(low, top * 1.3); ax.set_ylim(low, top * 1.3)
+            style.log_axis(ax, "x", every=2); style.log_axis(ax, "y", every=2)
     for ax, v in zip(axes[0], run.variants):
-        p = run.predictions(v)
-        ok = (p["y"] > 0) & (p["cobra"] > 0)
-        ax.scatter(p["y"][ok], p["cobra"][ok], s=3, alpha=0.3, color=VARIANT_COLOURS.get(v, PALETTE["blue"]), linewidths=0)
-        lim = [p["y"][ok].min(), p["y"][ok].max()]
-        ax.plot(lim, lim, color="black", linewidth=0.6)
-        ax.set_xscale("log"); ax.set_yscale("log"); ax.set_title(VARIANT_LABELS.get(v, v), fontsize=9); ax.set_xlabel("Observed AGB (kg)")
-    axes[0][0].set_ylabel("Predicted AGB (kg)")
-    fig.tight_layout()
+        p = preds[v]
+        colour = style.VARIANT_COLOURS.get(v, style.BLUE)
+        if log_axes:
+            p = p[(p["y"] > 0) & (p["cobra"] > 0)]
+            lim = (low, top * 1.3)
+        else:
+            lim = (0, top * 1.04)
+            points = p[["y", "cobra"]].to_numpy(float)
+            if len(points) > 3:
+                from scipy.spatial import ConvexHull
+
+                hull = points[ConvexHull(points).vertices]
+                ax.fill(hull[:, 0], hull[:, 1], facecolor=style.GRID, edgecolor=style.AXIS, linewidth=0.8, alpha=0.55, zorder=1)
+        ax.plot(lim, lim, color=style.BASELINE, linewidth=0.9, dashes=(4, 2), zorder=2)
+        ax.scatter(p["y"], p["cobra"], s=7, alpha=0.45, color=colour, linewidths=0, zorder=3, rasterized=True)
+        ax.set_xlim(lim); ax.set_ylim(lim); ax.set_aspect("equal")
+        ax.set_title(VARIANT_LABELS.get(v, v)); ax.set_xlabel(labels.OBSERVED_AGB)
+        if not log_axes:
+            style.thousands(ax, "x"); style.thousands(ax, "y"); ax.locator_params(nbins=4)
+    axes[0][0].set_ylabel(labels.PREDICTED_AGB)
+    axes[0][0].text(0.04, 0.97, "dashed line:\npredicted = observed", transform=axes[0][0].transAxes, ha="left", va="top",
+                    fontsize=7, color=style.INK_SECONDARY)
+    fig.tight_layout(w_pad=1.0)
     return fig
+
+
+def has_tuning_record(run: Run, variant: Optional[str] = None) -> bool:
+    t = run.tuning
+    return not t.empty and (variant is None or (t["variant"] == variant).any())
 
 
 def fig_tuning_curves(run: Run):
-    """Validation MAE against epsilon for every alpha, one panel per variant (repeat 1, selected D_k share)."""
-    plt = _plt()
-    fig, axes = plt.subplots(1, len(run.variants), figsize=(3.3 * len(run.variants), 3), squeeze=False)
-    for ax, v in zip(axes[0], run.variants):
+    """Validation MAE against ε for every candidate α, one panel per variant (first repeat).
+
+    Returns None when the run has no record of the search (nothing is drawn in that case).
+    """
+    variants = [v for v in run.variants if has_tuning_record(run, v)]
+    if not variants:
+        return None
+    plt, sns = style.apply()
+    fig, axes = plt.subplots(1, len(variants), figsize=(min(style.FULL_WIDTH, 2.6 * len(variants) + 0.6), 2.9), squeeze=False)
+    for ax, v in zip(axes[0], variants):
         t = run.tuning[(run.tuning["variant"] == v) & (run.tuning["fold"] == run.tuning["fold"].min())]
-        if t.empty:
-            ax.set_title(f"{VARIANT_LABELS.get(v, v)}: no tuning record", fontsize=9)
-            continue
         best = t.loc[t["MAE"].idxmin()]
         t = t[t["machine_fraction"] == best["machine_fraction"]]
-        for alpha, sub in t.groupby("alpha"):
-            sub = sub.sort_values("epsilon")
-            ax.plot(sub["epsilon"], sub["MAE"], marker="o", markersize=3, linewidth=1, label=f"alpha = {alpha}")
-        ax.scatter([best["epsilon"]], [best["MAE"]], s=60, facecolors="none", edgecolors="black", zorder=5)
-        ax.set_xscale("log"); ax.set_xlabel("epsilon (kg)"); ax.set_title(VARIANT_LABELS.get(v, v), fontsize=9)
-    axes[0][0].set_ylabel("Validation MAE (kg)")
-    if axes[0][-1].get_legend_handles_labels()[0]:
-        axes[0][-1].legend(frameon=False, fontsize=7)
-    fig.tight_layout()
+        n_machines = run.fold_metrics[(run.fold_metrics["variant"] == v) & ~run.fold_metrics["model"].isin(["cobra", "bma"])]["model"].nunique()
+        alphas = sorted(t["alpha"].unique())
+        shades = sns.light_palette(style.BLUE, n_colors=len(alphas) + 2)[2:]       # one hue, light to dark: α is ordered
+        for alpha, shade in zip(alphas, shades):
+            sub = t[t["alpha"] == alpha].sort_values("epsilon")
+            ax.plot(sub["epsilon"], sub["MAE"], marker="o", markersize=3, linewidth=1.2, color=shade, label=f"α = {alpha_label(int(alpha), n_machines)}")
+        ax.scatter([best["epsilon"]], [best["MAE"]], s=70, facecolors="none", edgecolors=style.INK, linewidths=1.0, zorder=5)
+        style.log_axis(ax, "x"); ax.set_xlabel(labels.EPSILON); ax.set_title(VARIANT_LABELS.get(v, v)); style.grid(ax)
+        ax.legend(title="circle: selected", title_fontsize=7, fontsize=7)
+    axes[0][0].set_ylabel("Validation " + labels.METRICS["MAE"])
+    fig.tight_layout(w_pad=1.0)
     return fig
 
 
-def rmse_by_quartile_over_epsilon(run: Run, variant: str, repeat: int = 0) -> pd.DataFrame:
-    """Validation RMSE of the first and fourth quartile of true AGB for each candidate epsilon.
+def rmse_by_quartile_over_epsilon(run: Run, variant: str, repeat: int = 0) -> Optional[pd.DataFrame]:
+    """RMSE of the smallest and the largest quarter of the trees for each candidate ε.
 
-    Recomputed from the checkpointed machine predictions (no model is fitted), at the selected alpha
-    and D_k share of that repeat.
+    Recomputed from the saved predictions of the underlying models (no model is fitted), at the α
+    selected in that repeat. The trees are those of the validation set, split at the first and
+    third quartile of observed AGB. Returns None when the run has no saved predictions to do this.
     """
-    h = run.hyperparameters[(run.hyperparameters["variant"] == variant) & (run.hyperparameters["fold"] == repeat)].iloc[0]
+    from .epsilon_search import quantile_grid
+    from .experiment import Variant
+
+    h = run.hyperparameters[(run.hyperparameters["variant"] == variant) & (run.hyperparameters["fold"] == repeat)]
+    if h.empty:
+        return None
+    h = h.iloc[0]
     f = run.dir / "checkpoints" / f"machines_tune_repeat{repeat}_share{h['machine_fraction']}.npz"
+    if not f.exists():
+        return None
     with np.load(f) as z:
         names = [str(n) for n in z["machines"]]
         dl_pred, y_l, val_pred, y_val = z["dl_pred"], z["y_l"], z["eval_pred"], z["y_eval"]
-    spec = next(v for v in run.config["variants"] if v["name"] == variant)
-    from .experiment import Variant
-
-    v = Variant.from_config(spec)
+        evaluated_on = str(z["evaluated_on"]) if "evaluated_on" in z.files else "validation"
+    v = Variant.from_config(next(s for s in run.config["variants"] if s["name"] == variant))
     idx = [names.index(m) for m in v.machines]
-    t = run.tuning[(run.tuning["variant"] == variant) & (run.tuning["fold"] == repeat) & (run.tuning["machine_fraction"] == h["machine_fraction"])]
+    t = run.tuning[(run.tuning["variant"] == variant) & (run.tuning["fold"] == repeat)]
+    epsilons = sorted(t["epsilon"].unique()) if len(t) else list(quantile_grid(dl_pred[idx]))
     q1, q3 = np.percentile(y_val, [25, 75])
     rows = []
-    for eps in sorted(t["epsilon"].unique()):
+    for eps in epsilons:
         pred = aggregate(val_pred[idx], dl_pred[idx], y_l, eps, int(h["alpha"]), dynamic=v.dynamic)
-        for label, mask in (("Q1 (smallest trees)", y_val <= q1), ("Q4 (largest trees)", y_val >= q3)):
-            rows.append({"epsilon": eps, "quartile": label, "RMSE": rmse(y_val[mask], pred[mask])})
+        for label, mask in (("Smallest quarter of trees (Q1)", y_val <= q1), ("Largest quarter of trees (Q4)", y_val >= q3)):
+            rows.append({"epsilon": eps, "quartile": label, "RMSE": rmse(y_val[mask], pred[mask]), "evaluated on": evaluated_on,
+                         "alpha": alpha_label(int(h["alpha"]), len(idx))})
     return pd.DataFrame(rows)
 
 
 def fig_rmse_by_quartile_over_epsilon(run: Run, variant: str, repeat: int = 0):
-    plt = _plt()
+    """RMSE against ε for the smallest and the largest quarter of the trees (two panels: their scales differ).
+
+    Returns None when the run has no saved predictions to compute it from.
+    """
     t = rmse_by_quartile_over_epsilon(run, variant, repeat)
-    fig, axes = plt.subplots(1, 2, figsize=(7, 2.8))
-    for ax, (label, sub) in zip(axes, t.groupby("quartile")):
-        ax.plot(sub["epsilon"], sub["RMSE"], marker="o", markersize=3, color=PALETTE["blue"])
-        ax.set_xscale("log"); ax.set_title(label, fontsize=9); ax.set_xlabel("epsilon (kg)"); ax.set_ylabel("Validation RMSE (kg)")
-    fig.tight_layout()
+    if t is None:
+        return None
+    plt, _ = style.apply()
+    fig, axes = plt.subplots(1, 2, figsize=(style.FULL_WIDTH, 2.7))
+    colour = style.VARIANT_COLOURS.get(variant, style.BLUE)
+    for ax, (label, sub) in zip(axes, t.groupby("quartile", sort=False)):
+        ax.plot(sub["epsilon"], sub["RMSE"], marker=style.VARIANT_MARKERS.get(variant, "o"), markersize=4, color=colour)
+        style.log_axis(ax, "x"); ax.set_title(label); ax.set_xlabel(labels.EPSILON); style.grid(ax); style.thousands(ax)
+    axes[0].set_ylabel(labels.METRICS["RMSE"])
+    fig.tight_layout(w_pad=2.0)
+    return fig
+
+
+def fig_bma_weights(run: Run):
+    """BMA weight of each underlying model (mean over repeats), one panel per collective."""
+    w = bma_weights(run)
+    if w.empty:
+        return None
+    plt, _ = style.apply()
+    fig, axes = plt.subplots(1, w.shape[1], figsize=(min(style.FULL_WIDTH, 2.4 * w.shape[1] + 1.2), 0.6 + 0.2 * len(w)), sharey=True, squeeze=False)
+    for ax, column in zip(axes[0], w.columns):
+        values = w[column]
+        present = values.notna()
+        bars = ax.barh(np.arange(len(w))[present], values[present], color=style.BASELINE, height=0.66)
+        ax.bar_label(bars, labels=[f"{x:.2f}" for x in values[present]], padding=2, fontsize=7, color=style.INK_SECONDARY)
+        ax.set_title(BMA_LABELS.get(column, labels.BMA_DEFAULT)); ax.set_xlim(0, 1.12); ax.set_xlabel("BMA weight")
+        ax.tick_params(axis="y", length=0); ax.spines["left"].set_visible(False); style.grid(ax, "x")
+    axes[0][0].set_yticks(np.arange(len(w))); axes[0][0].set_yticklabels(w.index); axes[0][0].invert_yaxis()
+    fig.tight_layout(w_pad=1.0)
     return fig
 
 
 # ------------------------------------------------------------------------------------------------
 # the notebook
 # ------------------------------------------------------------------------------------------------
+def results_for_display(table: pd.DataFrame) -> pd.DataFrame:
+    """``results_table`` with one column per metric, written as mean ± standard deviation (kg)."""
+    out = table[["group", "model"]].rename(columns={"group": "Group", "model": "Model"})
+    for k in METRICS:
+        out[labels.METRICS[k]] = [f"{m:,.1f} ± {sd:,.1f}" for m, sd in zip(table[f"{k} mean"], table[f"{k} std"])]
+    return out
+
+
+def mae_by_class_for_display(run: Run) -> pd.DataFrame:
+    """MAE (kg) of each model in each class of observed AGB: one row per model, classes in increasing order."""
+    m = metrics_by_agb_class(run)
+    wide = m.pivot(index="model", columns=labels.OBSERVED_AGB_CLASS, values="MAE")
+    wide = wide.loc[list(dict.fromkeys(m["model"])), [c for c in AGB_CLASS_LABELS if c in wide.columns]]
+    return wide.rename_axis(index="Model", columns=None).reset_index()
+
+
+def hyperparameters_for_display(table: pd.DataFrame) -> pd.DataFrame:
+    out = pd.DataFrame({"Dataset": table["dataset"].map(labels.dataset_label), "COBRA variant": table["variant"].map(labels.variant_label),
+                         "Repeat": table["repeat"], labels.EPSILON: [f"{e:.3g}" for e in table["epsilon"]], "α": table["alpha (k/M)"],
+                         "Underlying models that must agree": table["alpha"], "Underlying models (M)": table["M"]})
+    extra = {"epsilon_at_end_of_grid": "Selected ε at an end of the grid", "test_trees_without_neighbour": "Test trees without a neighbour",
+             "test_trees_with_widened_epsilon": "Test trees with a widened ε"}
+    for column, label in extra.items():
+        if column in table.columns:
+            out[label] = ["yes" if v else "no" for v in table[column]] if column == "epsilon_at_end_of_grid" else table[column].astype("Int64")
+    return out
+
+
+def show(table: pd.DataFrame, formats: Optional[Dict[str, str]] = None, precision: int = 2, index: bool = False):
+    """A table for display in the notebook: thousands separators, fixed decimals, no row numbers.
+
+    formats : column -> format string such as "{:.1f}"; other float columns get `precision` decimals.
+    """
+    from IPython.display import HTML
+
+    out = table.copy()
+    for column in out.columns:
+        fmt = (formats or {}).get(column)
+        if fmt is None and pd.api.types.is_float_dtype(out[column]):
+            fmt = f"{{:,.{precision}f}}"
+        elif fmt is None and pd.api.types.is_integer_dtype(out[column]):
+            fmt = "{:,}"
+        if fmt is not None:
+            out[column] = [fmt.format(x) if pd.notna(x) else "" for x in out[column]]
+    return HTML(out.to_html(index=index, border=0, na_rep=""))
+
+
+GLOSSARY = (
+    "| Term | Meaning |\n|---|---|\n"
+    "| AGB | above-ground biomass of a tree (kg) |\n"
+    "| DBH | diameter at breast height (cm) |\n"
+    "| H | total tree height (m) |\n"
+    "| RMSE, MAE | root mean squared error and mean absolute error (kg) |\n"
+    "| MBE | mean bias error, predicted minus observed (kg); positive means over-estimation |\n"
+    "| BMA | Bayesian model averaging of the underlying models (the baseline) |\n"
+    "| underlying models | the seven conventional allometric models and five tree-based models that COBRA and BMA combine |\n"
+    "| COBRA-conventional | COBRA on the seven conventional allometric models (Experiment 1) |\n"
+    "| COBRA-combined | COBRA on all twelve underlying models (Experiment 2) |\n"
+    "| δ-COBRA | COBRA on all twelve underlying models with ε adapted to each tree (Experiments 3.1 and 3.2) |\n"
+    "| ε, α | COBRA's two hyperparameters: the closeness threshold (kg) and the proportion of models that must agree |\n"
+    "| D_k, D_ℓ | the two parts of the training data: D_k fits the underlying models, D_ℓ is searched for neighbours |\n"
+    "| repeat | one random draw of training, validation and test data; results are means over the repeats |\n"
+)
+
 NOTEBOOK_CELLS = [
-    ("md", "# Results\n\nEvery table and figure of the paper, regenerated from the files written by `agb-run`. "
-           "No model is fitted here. The paper's files are saved to the `paper/` folder next to this notebook.\n\n"
-           "To rebuild: `agb-report {dirs}`"),
-    ("code", "from pathlib import Path\nimport pandas as pd\nfrom IPython.display import display\nfrom agb_cobra import report\n"
-             "from agb_cobra.data import load_compiled\n\nRESULTS = {dirs_list}\nruns = report.load_runs(RESULTS)\n"
-             "all_runs = runs\nif any(not r.config.get('held_out') for r in runs):\n    runs = [r for r in all_runs if not r.config.get('held_out')]   # the grouped-split runs are shown in section 2b\n"
-             "PAPER = Path(RESULTS[0]) / 'paper'\nPAPER.mkdir(exist_ok=True)\n"
-             "def save(fig, name):\n    fig.savefig(PAPER / f'{{name}}.png'); fig.savefig(PAPER / f'{{name}}.pdf')\n"
-             "for r in runs:\n    print(r.name, '|', r.dataset, '|', r.variants, ('| NOTE: ' + r.note) if r.note else '')"),
-    ("md", "## 1. The data (Section 3.1)\n\nTree size and biomass of the sample, the same counts as a table, and the map of sample locations."),
-    ("code", "data = load_compiled(runs[0].dataset)\nfig = report.fig_sample_distribution(data); save(fig, 'sample_distribution')\n"
-             "counts = report.sample_counts(data); counts.to_csv(PAPER / 'sample_counts.csv'); counts"),
+    ("md", "# Results\n\nEvery table and figure of the paper, built from the files that `agb-run` wrote. No model is fitted here.\n\n"
+           "- Figures and tables marked **(paper)** appear in the manuscript; their files are saved in the `paper/` folder next to this notebook.\n"
+           "- Those marked **(extra)** are for checking and are not in the manuscript.\n- To rebuild: `agb-report {dirs}`\n\n"
+           "## Terms and abbreviations\n\n" + GLOSSARY),
+    ("code", "from pathlib import Path\nimport matplotlib.pyplot as plt\nimport pandas as pd\nfrom IPython.display import display, Markdown\nfrom agb_cobra import labels, report\n"
+             "from agb_cobra.data import load_compiled\n\npd.options.display.float_format = '{{:,.2f}}'.format\n"
+             "RESULTS = {dirs_list}\nall_runs = report.load_runs(RESULTS)\n"
+             "runs = [r for r in all_runs if not r.config.get('held_out')] or all_runs      # random-split runs; grouped-split runs are in section 4\n"
+             "PAPER = Path(RESULTS[0]) / 'paper'\nPAPER.mkdir(exist_ok=True)\n\n"
+             "def save(fig, name):\n    \"\"\"Save a figure for the paper as PNG and PDF.\"\"\"\n    fig.savefig(PAPER / f'{{name}}.png'); fig.savefig(PAPER / f'{{name}}.pdf')\n\n"
+             "def name_of(run):\n    return labels.dataset_label(run.dataset)"),
+    ("md", "## What this notebook covers\n\nOne results folder per dataset. The two datasets are:"),
+    ("code", "display(report.show(pd.DataFrame([{{'Dataset': v['label'], 'Key in the code': k, 'What it is': v['description']}} for k, v in labels.DATASETS.items()])))\n"
+             "display(report.show(pd.DataFrame([{{'Dataset': name_of(r), 'Results folder': r.name, 'Experiments': ', '.join(f\"{{labels.EXPERIMENTS.get(v, v)}} ({{labels.variant_label(v)}})\" for v in r.variants),\n"
+             "                       'Repeats': r.fold_metrics['fold'].nunique()}} for r in runs])))\n"
+             "for r in runs:\n    if r.note:\n        display(Markdown(f'> **Note on {{name_of(r)}}:** {{r.note}}'))"),
+
+    ("md", "## 1. The data\n\n### 1.1 Number of trees by size and biomass class (paper)\n\n"
+           "Number of trees in each class of DBH, H and AGB. A class includes its lower bound and excludes its upper bound."),
+    ("code", "data = load_compiled(runs[0].dataset)\ndisplay(Markdown(f'**{{name_of(runs[0])}}** ({{len(data):,}} trees)'))\nfig = report.fig_sample_distribution(data); save(fig, 'sample_distribution')"),
+    ("code", "counts = report.sample_counts(data); counts.to_csv(PAPER / 'sample_counts.csv', index=False)\nreport.show(counts, {{'Share of trees (%)': '{{:.1f}}'}})"),
+    ("md", "### 1.2 Where the trees were sampled (paper)\n\nOne panel per source database. Each dot is one site: the trees whose latitude and longitude are equal after rounding to 0.1°. All dots are the same size."),
     ("code", "fig = report.fig_sample_map(data); save(fig, 'sample_map')"),
-    ("md", "## 2. Main results (Section 4)\n\nOne table per dataset: every underlying estimator and every COBRA variant, mean ± standard deviation over the three repeats (kg). MBE is predicted minus observed."),
-    ("code", "for run in runs:\n    t = report.results_table(run)\n    (PAPER / f'results_{{run.dataset}}.tex').write_text(report.results_table_latex(t, "
-             "f'Performance on the {{run.dataset}} dataset: mean $\\\\pm$ standard deviation over the three repeats of RMSE, MAE and MBE (kg). The underlying estimators are the members of the collectives, fitted on $D_k$, and are the same fitted models in every experiment', f'tab:results_{{run.dataset}}'))\n"
-             "    print(run.dataset); display(t.round(2))"),
-    ("md", "## 2b. Out-of-domain evaluation: grouped splits\n\nError when whole sites, ecoregions, biomes or databases are held out of training, "
-           "pooled over all held-out trees, and its ratio to the error under the random splits. Empty until the grouped runs (`agb-run <config> --held-out site`, ...) are passed to `agb-report`."),
-    ("code", "g = report.grouped_split_table(all_runs)\nif len(g):\n    g.to_csv(PAPER / 'grouped_splits.csv', index=False)\ng.round(2)"),
-    ("md", "## 3. Selected hyperparameters\n\nThe search is the same for every variant and repeat; this is what it selected."),
+
+    ("md", "## 2. Results of the experiments\n\n### 2.1 The experiments and their benchmarks side by side (extra)\n\n"
+           "For each experiment: the COBRA variant, the BMA baseline on the same underlying models, and the best single underlying model (lowest mean MAE). "
+           "Mean ± standard deviation over the repeats, in kg."),
+    ("code", "s = report.experiment_summary(runs)\ns.to_csv(PAPER / 'experiment_summary.csv', index=False)\n"
+             "show = s[['Experiment', 'Dataset', 'Row', 'Model', 'Underlying models (M)']].copy()\n"
+             "for k in ('RMSE', 'MAE', 'MBE'):\n    show[labels.METRICS[k]] = [f'{{m:,.1f}} ± {{sd:,.1f}}' for m, sd in zip(s[f'{{k}} mean'], s[f'{{k}} std'])]\n"
+             "report.show(show)"),
+    ("md", "### 2.2 Every model, per dataset (paper: the results tables; the figure is extra)\n\n"
+           "Each point is the mean over the repeats and the bar is one standard deviation. RMSE and MAE are on a logarithmic axis. "
+           "COBRA variants are in colour, the BMA baseline in dark grey, the underlying models in mid grey. The underlying models are the ones "
+           "COBRA and BMA combine: they are fitted on D_k and are the same fitted models in every experiment of a dataset."),
+    ("code", "for run in runs:\n    display(Markdown(f'**{{name_of(run)}}**'))\n    fig = report.fig_model_comparison(run); save(fig, f'model_comparison_{{run.dataset}}'); display(fig); plt.close(fig)\n"
+             "    t = report.results_table(run)\n"
+             "    (PAPER / f'results_{{run.dataset}}.tex').write_text(report.results_table_latex(t, "
+             "f'Performance on the {{name_of(run).lower()}}: mean $\\\\pm$ standard deviation over the repeats of RMSE, MAE and MBE (kg). The underlying models are the members of the collectives, fitted on $D_k$, and are the same fitted models in every experiment', f'tab:results_{{run.dataset}}'))\n"
+             "    display(report.show(report.results_for_display(t)))"),
+    ("md", "### 2.3 Selected hyperparameters (paper)\n\nThe search is the same for every experiment and repeat. This is the ε (kg) and α it selected. "
+           "α is written as in Biau et al. (2016): k/M means that at least k of the M underlying models must agree.\n\n"
+           "The last columns are checks. *Selected ε at an end of the grid* should be \"no\": \"yes\" would mean that the best candidate was the largest or smallest "
+           "value tried, so a better one might lie beyond. *Test trees without a neighbour* counts the test trees for which COBRA found no tree "
+           "in D_ℓ and therefore predicted 0. *Test trees with a widened ε* applies to δ-COBRA only."),
     ("code", "h = report.selected_hyperparameters(runs)\n(PAPER / 'hyperparameters_selected.tex').write_text(report.selected_hyperparameters_latex(h, "
-             "'Selected hyperparameters per repeat for each COBRA variant; $\\\\alpha$ is the proportion of the $M$ machines that must agree', 'tab:hyperparameters_selected'))\nh"),
-    ("md", "## 3b. Bayesian model averaging: the weights\n\nWeight of each underlying model in the BMA baseline (mean over repeats). Weights concentrated on one model mean BMA is in effect choosing that model."),
-    ("code", "for run in runs:\n    display(report.bma_weights(run).round(3))"),
-    ("md", "## 3c. Computational cost\n\nSeconds to fit and milliseconds to predict one tree, median over repeats. For the COBRA variants, fitting is the whole hyperparameter search."),
-    ("code", "for run in runs:\n    c = report.cost_table(run)\n    if len(c):\n        (PAPER / f'cost_{{run.dataset}}.tex').write_text(report.cost_table_latex(c, f'Computational cost on the {{run.dataset}} dataset', f'tab:cost_{{run.dataset}}'))\n        display(c.round(3))\n(runs[0].dir / 'environment.json').read_text() if (runs[0].dir / 'environment.json').exists() else 'no environment record'"),
-    ("md", "## 4. Error by tree size\n\nMean absolute error and relative bias by class of true AGB, test predictions pooled over repeats."),
-    ("code", "for run in runs:\n    fig = report.fig_error_vs_size(run); save(fig, f'error_vs_size_{{run.dataset}}')\n"
-             "report.metrics_by_agb_class(runs[0]).pivot(index='AGB class (kg)', columns='model', values='MAE').round(1)"),
-    ("md", "## 5. Observed against predicted"),
-    ("code", "for run in runs:\n    fig = report.fig_actual_vs_predicted(run); save(fig, f'actual_vs_predicted_{{run.dataset}}')"),
-    ("md", "## 6. Context (not in the paper)\n\nHow the validation error moves with ε for each α, and how ε affects the smallest and largest trees differently."),
-    ("code", "for run in runs:\n    fig = report.fig_tuning_curves(run); save(fig, f'tuning_curves_{{run.dataset}}')"),
-    ("code", "run = runs[0]\nfor v in run.variants:\n    try:\n        fig = report.fig_rmse_by_quartile_over_epsilon(run, v); fig.suptitle(v, fontsize=9); save(fig, f'rmse_by_quartile_{{v}}')\n"
-             "    except FileNotFoundError:\n        print(v, ': checkpoints not available')"),
-    ("code", "pd.concat([r.fold_metrics.assign(dataset=r.dataset) for r in runs]).query(\"model == 'cobra'\").round(2)"),
+             "'Selected hyperparameters per repeat for each COBRA variant; $\\\\alpha$ is the proportion of the $M$ underlying models that must agree', 'tab:hyperparameters_selected'))\n"
+             "report.show(report.hyperparameters_for_display(h))"),
+    ("md", "### 2.4 BMA weights (extra)\n\nWeight given by BMA to each underlying model, mean over the repeats. The weights of a panel sum to one. "
+           "A weight near one means that BMA is in effect selecting that single model."),
+    ("code", "for run in runs:\n    fig = report.fig_bma_weights(run)\n    if fig is None:\n        print(name_of(run), ': no BMA weights recorded')\n    else:\n        display(Markdown(f'**{{name_of(run)}}**')); save(fig, f'bma_weights_{{run.dataset}}'); display(fig); plt.close(fig)"),
+
+    ("md", "## 3. Where the error comes from\n\n### 3.1 Error by size of tree (paper)\n\n"
+           "Left: MAE in each class of observed AGB (logarithmic axis). Right: MBE in each class as a percentage of the mean observed AGB of the class. "
+           "Test predictions of all repeats together. COBRA variants in colour; three underlying models (GBDT, Random Forest, Multiple-log-DBH) in grey for reference."),
+    ("code", "for run in runs:\n    display(Markdown(f'**{{name_of(run)}}**'))\n    fig = report.fig_error_vs_size(run); save(fig, f'error_vs_size_{{run.dataset}}'); display(fig); plt.close(fig)\n"
+             "    display(Markdown('MAE (kg) by class of observed AGB (kg):')); display(report.show(report.mae_by_class_for_display(run), precision=1))"),
+    ("md", "### 3.2 Observed against predicted AGB (paper)\n\nEach dot is one test tree, all repeats together. The grey area is the smallest convex polygon that contains all the dots; "
+           "the dashed line is where predicted equals observed. Linear axes, as in the manuscript."),
+    ("code", "for run in runs:\n    display(Markdown(f'**{{name_of(run)}}**')); fig = report.fig_observed_vs_predicted(run); save(fig, f'observed_vs_predicted_{{run.dataset}}'); display(fig); plt.close(fig)"),
+    ("md", "The same on logarithmic axes, which show the small trees **(extra)**:"),
+    ("code", "for run in runs:\n    display(Markdown(f'**{{name_of(run)}}**')); fig = report.fig_observed_vs_predicted(run, log_axes=True); save(fig, f'observed_vs_predicted_log_{{run.dataset}}'); display(fig); plt.close(fig)"),
+    ("md", "### 3.3 Effect of ε on small and large trees (paper)\n\nRMSE for the smallest and the largest quarter of the trees as ε grows, at the α selected in the first repeat. "
+           "It is computed from the saved predictions of the underlying models, so it is only drawn for runs that saved them."),
+    ("code", "for run in runs:\n    for v in run.variants:\n        fig = report.fig_rmse_by_quartile_over_epsilon(run, v)\n        if fig is None:\n            print(f'{{name_of(run)}}, {{labels.variant_label(v)}}: no saved predictions of the underlying models, so this figure cannot be drawn')\n            continue\n"
+             "        t = report.rmse_by_quartile_over_epsilon(run, v)\n"
+             "        display(Markdown(f\"**{{name_of(run)}}, {{labels.variant_label(v)}}** (α = {{t['alpha'].iloc[0]}}; {{t['evaluated on'].iloc[0]}} set of the first repeat)\"))\n"
+             "        save(fig, f'rmse_by_quartile_{{run.dataset}}_{{v}}'); display(fig); plt.close(fig)"),
+    ("md", "### 3.4 The hyperparameter search (extra)\n\nValidation MAE for every candidate ε and α in the first repeat. Only drawn for runs that recorded the search."),
+    ("code", "for run in runs:\n    fig = report.fig_tuning_curves(run)\n    if fig is None:\n        print(f'{{name_of(run)}}: this results folder has no record of the search, so there is nothing to draw')\n    else:\n"
+             "        display(Markdown(f'**{{name_of(run)}}**')); save(fig, f'tuning_curves_{{run.dataset}}'); display(fig); plt.close(fig)"),
+
+    ("md", "## 4. Out-of-domain evaluation: grouped splits (paper)\n\nError when whole sites, ecoregions, biomes or databases are held out of training, computed over all held-out trees, "
+           "next to the same model's error under the random splits. `MAE / random` is the ratio between the two: 1 means no loss, 2 means the error doubles.\n\n"
+           "Filled in once the grouped runs exist: `agb-run <config> --held-out site` (and `ecoregion`, `biome`, `database`), then pass those folders to `agb-report` together with the random-split folder."),
+    ("code", "g = report.grouped_split_table(all_runs)\nif g['scheme'].nunique() > 1:\n    g.to_csv(PAPER / 'grouped_splits.csv', index=False)\n    display(report.show(g))\nelse:\n    print('No grouped-split results were passed to this notebook.')"),
+
+    ("md", "## 5. Computational cost (paper)\n\nWall-clock time on the computer described below, median over the repeats.\n\n"
+           "- **Trees used to fit**: the number of trees the fitting step works on.\n- **Fit (s)**: seconds to fit, once.\n- **Predict (ms per tree)**: time to predict the test set divided by the number of test trees.\n\n"
+           "What is timed depends on the row:\n\n"
+           "| Row | Fit | Predict |\n|---|---|---|\n"
+           "| An underlying model | training the model on D_k | the model's own prediction |\n"
+           "| BMA | estimating the weights on D_ℓ | the weighted average of the underlying models' predictions |\n"
+           "| A COBRA variant | the search over ε and α on the validation set | finding the neighbours in D_ℓ and averaging them |\n\n"
+           "The BMA and COBRA rows do not include the time of their underlying models. The full cost of using either is its own row plus the rows of the underlying models it combines."),
+    ("code", "import json\nfor run in runs:\n    c = report.cost_table(run)\n    if c.empty:\n        print(f'{{name_of(run)}}: no cost was recorded for this results folder')\n        continue\n"
+             "    (PAPER / f'cost_{{run.dataset}}.tex').write_text(report.cost_table_latex(c, f'Computational cost on the {{name_of(run).lower()}}: wall-clock time, median over the repeats', f'tab:cost_{{run.dataset}}'))\n"
+             "    display(Markdown(f'**{{name_of(run)}}**')); display(report.show(c.rename(columns={{'group': 'Group', 'model': 'Model'}}), {{'Predict (ms per tree)': '{{:.3f}}'}}))\n"
+             "env = runs[0].dir / 'environment.json'\nif env.exists():\n    display(pd.Series(json.loads(env.read_text()), name='Computer and software').to_frame())"),
 ]
 
 
@@ -514,7 +827,7 @@ def build_notebook(results_dirs: Sequence[Path], out: Optional[Path] = None, exe
     fill = {"dirs": " ".join(dirs), "dirs_list": repr(dirs)}
     nb = nbformat.v4.new_notebook()
     for kind, text in NOTEBOOK_CELLS:
-        text = text.format(**fill)
+        text = text.format(**fill) if kind == "code" or "{dirs}" in text else text
         nb.cells.append(nbformat.v4.new_markdown_cell(text) if kind == "md" else nbformat.v4.new_code_cell(text))
     nbformat.write(nb, out)
     if execute:

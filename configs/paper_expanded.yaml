@@ -1,4 +1,5 @@
-# Experiment 3.2: delta-COBRA on the expanded dataset (adds the very large trees).
+# Experiment 3.2: delta-COBRA on the expanded dataset, i.e. the destructive harvest dataset
+# ("harvest") plus the studies of very large trees.
 # Same machines and the same common hyperparameter search as configs/paper_harvest.yaml.
 dataset: expanded
 splits: null

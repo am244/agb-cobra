@@ -31,6 +31,14 @@ The data are not distributed with this repository. They are obtained from the or
 | Global Wood Density Database | wood density |
 | Google Maps Elevation API | altitude |
 
+The sources are compiled into two datasets. Their short names are used in file names, configs and
+on the command line:
+
+| Short name | Name in the paper | What it is |
+|---|---|---|
+| `harvest` | Destructive harvest dataset | Trees that were felled and weighed, compiled from the four source databases and cleaned. It excludes the studies of very large trees. Used in Experiments 1, 2 and 3.1. |
+| `expanded` | Expanded dataset | The destructive harvest dataset plus the studies of very large trees. Used in Experiment 3.2. |
+
 ```bash
 agb-data status     # lists each source, whether it is on disk, where to download it and where to put it
 agb-data build      # compiles and cleans the sources into data/Compiled/harvest.csv and expanded.csv
@@ -45,8 +53,8 @@ NCBI taxonomy on first use.
 
 ```bash
 agb-run configs/smoke_test.yaml --folds 0     # short end-to-end check
-agb-run configs/paper_harvest.yaml            # COBRA on the allometric models, COBRA and δ-COBRA on all models
-agb-run configs/paper_expanded.yaml           # δ-COBRA on the expanded dataset
+agb-run configs/paper_harvest.yaml            # Experiments 1, 2 and 3.1 (destructive harvest dataset)
+agb-run configs/paper_expanded.yaml           # Experiment 3.2 (expanded dataset)
 agb-report results/paper_harvest results/paper_expanded
 ```
 
@@ -55,8 +63,22 @@ predictions, the weights of the Bayesian model averaging baseline, fitting and p
 and `results.ipynb`, a notebook with the tables and figures of the paper. `agb-report` rebuilds
 the notebook for one or more results folders.
 
+| Experiment | Method | Underlying models | Dataset |
+|---|---|---|---|
+| 1 | COBRA-conventional | 7 conventional allometric models | destructive harvest |
+| 2 | COBRA-combined | all 12 (7 allometric, 5 tree-based) | destructive harvest |
+| 3.1 | δ-COBRA | all 12 | destructive harvest |
+| 3.2 | δ-COBRA | all 12 | expanded |
+
+Abbreviations used in every table and figure: AGB (above-ground biomass, kg), DBH (diameter at
+breast height, cm), H (tree height, m), RMSE, MAE, MBE (mean bias error, predicted minus
+observed) and BMA (Bayesian model averaging). They are defined once, in `labels.py`.
+
 A run can be interrupted; the same command continues from where it stopped. `--fresh` starts
 again from the beginning.
+
+`--parallel-folds N` runs N repeats (or folds of a grouped run) at the same time, each in its own
+process. The results are identical to running them one after another.
 
 ### Grouped splits
 
@@ -67,7 +89,8 @@ agb-run configs/paper_harvest.yaml --held-out site     # or: ecoregion, biome, d
 Whole groups are held out of training instead of a random test set. A site is the set of trees
 whose latitude and longitude are equal after rounding to 0.1 degree. Sites and ecoregions are
 held out in ten grouped folds; each biome and each database is held out in turn. The validation
-set is drawn at random from the remaining trees, as in the random splits. Results are written to
+set is also made of whole groups: remaining groups are taken in a seeded random order until they
+hold at least 10% of the remaining trees. Results are written to
 `results/<config name>_held_out_<level>/`; pass them to `agb-report` together with the random-split
 results to obtain the comparison table.
 
@@ -110,6 +133,8 @@ src/agb_cobra/
   checkpoint.py       saving and resuming runs
   evaluation.py       metrics
   report.py           tables, figures and the results notebook
+  labels.py           names of datasets, methods and variables; axis labels
+  style.py            the visual style shared by all figures
   cli.py              command-line entry points
 tests/
 ```

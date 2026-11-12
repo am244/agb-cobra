@@ -22,7 +22,7 @@ from .experiment import Variant, bma_weight_table, cost_table, hyperparameter_ta
 
 def make_splits() -> None:
     ap = argparse.ArgumentParser(description="Write the outer train/validation/test splits as JSON.")
-    ap.add_argument("--dataset", default="harvest", help="'harvest', 'expanded', or a CSV path")
+    ap.add_argument("--dataset", default="harvest", help="'harvest' (destructive harvest dataset), 'expanded' (the same plus the very large trees), or a CSV path")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--held-out", choices=sorted(GROUPED_SPLIT_LEVELS), default=None,
                     help="write grouped splits that hold out whole groups at this level (default: random splits)")
@@ -44,7 +44,9 @@ def run_experiment_cli() -> None:
     ap.add_argument("config", type=Path, help=f"YAML file, e.g. one of {sorted(p.name for p in CONFIG_DIR.glob('*.yaml'))}")
     ap.add_argument("--folds", type=int, nargs="*", default=None, help="subset of outer repeats (default: all)")
     ap.add_argument("--out", type=Path, default=None, help="output folder (default results/<config name>)")
-    ap.add_argument("--n-jobs", type=int, default=None)
+    ap.add_argument("--n-jobs", type=int, default=None, help="threads given to each model (changes results in the last decimals)")
+    ap.add_argument("--parallel-folds", type=int, default=1,
+                    help="number of repeats (or folds) run at the same time, each in its own process; results are unchanged")
     ap.add_argument("--fresh", action="store_true", help="discard the checkpoints in the output folder and start again")
     ap.add_argument("--no-report", action="store_true", help="do not build the results notebook at the end")
     ap.add_argument("--held-out", choices=sorted(GROUPED_SPLIT_LEVELS), default=None,
@@ -75,7 +77,8 @@ def run_experiment_cli() -> None:
     checkpoint = Checkpoint(ckpt_dir, fingerprint(cfg, y, splits, __version__, X))
     tracker = _start_energy_tracker(out)
     try:
-        results = run_experiment(X, y, splits, variants, folds=a.folds, random_state=seed, n_jobs=a.n_jobs, checkpoint=checkpoint)
+        results = run_experiment(X, y, splits, variants, folds=a.folds, random_state=seed, n_jobs=a.n_jobs, checkpoint=checkpoint,
+                                 parallel_folds=a.parallel_folds)
     finally:
         if tracker is not None:
             tracker.stop()
@@ -130,12 +133,26 @@ def data_cli() -> None:
     sub = ap.add_subparsers(dest="command", required=True)
     st = sub.add_parser("status", help="list every source: present or missing, and where to download it")
     st.add_argument("--data-dir", type=Path, default=None)
-    b = sub.add_parser("build", help="compile and clean the sources into Compiled/harvest.csv and Compiled/expanded.csv")
+    b = sub.add_parser("build", help="compile and clean the sources into Compiled/harvest.csv (destructive harvest dataset) and "
+                                       "Compiled/expanded.csv (the same plus the studies of very large trees)")
     b.add_argument("--data-dir", type=Path, default=None)
     b.add_argument("--google-api-key", default=None, help="only needed when elevation_lookup.csv does not exist yet")
+    f = sub.add_parser("finalise", help="re-apply the last cleaning steps to Compiled/harvest.csv and Compiled/expanded.csv "
+                                         "already on disk (use after a change to those steps, without recompiling the sources)")
+    f.add_argument("--data-dir", type=Path, default=None)
     a = ap.parse_args()
     from .data import sources
     root = a.data_dir or sources.data_dir()
+    if a.command == "finalise":
+        from .data.preprocess import finalise, load_wood_density_reference
+        wd_reference = load_wood_density_reference(root / "R_BIOMASS" / "wdData.rda")
+        for name in ("harvest", "expanded"):
+            path = root / "Compiled" / f"{name}.csv"
+            before = pd.read_csv(path, low_memory=False)
+            after = finalise(before, wd_reference=wd_reference)
+            after.to_csv(path, index=False)
+            print(f"{name}: {len(before)} trees -> {len(after)} trees, written to {path}")
+        return
     table = sources.status(root)
     if a.command == "status":
         print(f"data folder: {root}\n")

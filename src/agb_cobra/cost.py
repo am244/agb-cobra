@@ -1,4 +1,4 @@
-"""Recording computational cost (Reviewer 1: "Report computational cost").
+"""Recording computational cost.
 
 What to report, and why
 -----------------------

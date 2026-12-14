@@ -96,7 +96,7 @@ def metrics_by_group(y_true, y_pred, groups, group_name: str = "group") -> pd.Da
 
 
 def agb_quartiles(y_true) -> pd.Categorical:
-    """Q1..Q4 labels from the quartiles of y_true (as used for Figure 1 of the paper)."""
+    """Q1..Q4 labels from the quartiles of y_true."""
     y = np.asarray(y_true, float)
     q = np.percentile(y, [25, 50, 75])
     return pd.cut(y, bins=[-np.inf, *q, np.inf], labels=["Q1", "Q2", "Q3", "Q4"])

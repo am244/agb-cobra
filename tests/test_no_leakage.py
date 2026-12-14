@@ -10,7 +10,7 @@ import pytest
 from agb_cobra.checkpoint import Checkpoint
 from agb_cobra.data.splits import make_outer_splits
 from agb_cobra.experiment import Variant, run_fold
-from test_features_and_experiment import synthetic_trees
+from test_data_preprocessing_and_experiment import synthetic_trees
 
 MACHINES = ["decision_tree", "random_forest", "power_law_DBH", "power_law_log_DBH", "multiple_3"]
 

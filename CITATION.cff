@@ -12,7 +12,7 @@ version: 0.3.0
 license: MIT
 preferred-citation:
   type: unpublished
-  title: "Improved forest biomass estimation via out-of-domain allometric generalisation"
+  title: "Aggregating Allometric and Machine Learning Models for Forest Biomass Estimation under Distribution Shift"
   year: 2026
   authors:
     - family-names: Magal

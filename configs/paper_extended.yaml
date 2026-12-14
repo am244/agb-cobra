@@ -1,0 +1,18 @@
+# The three COBRA variants (and the BMA baseline) on the extended dataset of the paper (short name "extended"),
+# i.e. the destructive harvest dataset ("destructive_harvest") plus the studies of very large trees.
+# The paper reports the ten seeds below: each is run in its own folder seed_<seed>, and the
+# significance tests are computed over the test folds of all ten.
+# Same machines and the same common hyperparameter search as configs/paper_destructive_harvest.yaml.
+dataset: extended
+splits: null
+seeds: [21, 22, 23, 24, 25, 26, 27, 28, 29, 30]   # one run per seed; the seed is passed to every model, encoder and split, and set globally
+variants:
+  - name: cobra_conventional         # COBRA-conventional: the 7 allometric machines
+    machines: conventional
+    dynamic: false
+  - name: cobra_combined             # COBRA-combined: 7 allometric + 6 machine learning machines
+    machines: combined
+    dynamic: false
+  - name: delta_cobra                # delta-COBRA: as COBRA-combined, with dynamic epsilon
+    machines: combined
+    dynamic: true

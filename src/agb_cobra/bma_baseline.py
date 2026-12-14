@@ -32,6 +32,10 @@ Two alignments with this study, and nothing else:
     of the 2012 paper, and the M step also updates sigma_k with the 2012 formula
     sigma_k^2 = sum_i z_ik (y_i - M_k(x_i))^2 / sum_i z_ik. (The likelihood is computed on the log
     scale and normalised with log-sum-exp, which gives the same numbers without underflow.)
+    sigma_k has no counterpart in the R code; it starts from the root mean squared residual of
+    model k. Biomass is transformed as log(1 + AGB), observed and predicted, after setting
+    predictions below zero to zero: some machines predict zero or less, for which the logarithm
+    is not defined. Predictions are returned to kg with exp(.) - 1, without a correction factor.
   * the models and data. The models are the machines fitted on D_k (all of the "identity" kind
     in the R code: their predictions are used as given, nothing is refitted), and the weights are
     estimated on D_l, so BEM receives exactly the data COBRA receives.
@@ -106,7 +110,7 @@ class BEM:
             delta = max(np.abs(z - new_z).max(), np.abs(w - new_w).max())
             z, w = new_z, np.maximum(new_w, np.finfo(float).tiny)
         self.weights_, self.sigma_, self.latent_ = w / w.sum(), sigma, z
-        self.n_iter_, self.converged_ = iteration, iteration < self.maxiter
+        self.n_iter_, self.converged_ = iteration, bool(delta <= self.epsilon)
         return self
 
     def predict(self, test_pred: np.ndarray) -> np.ndarray:

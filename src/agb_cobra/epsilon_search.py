@@ -1,4 +1,4 @@
-"""The epsilon search: one procedure for every experiment and every repeat.
+"""The epsilon search: one procedure for every variant, data partition and fold.
 
 epsilon is the distance, in kg, within which a machine's prediction for a tree of D_l must fall
 from its prediction for the tree being predicted. Its useful values depend on how far apart the
@@ -9,7 +9,7 @@ are therefore taken from the data that COBRA already has, never from the validat
        its two predictions;
     2. the candidate epsilons are fixed quantiles of these differences (``EPSILON_QUANTILES``).
 
-The quantile levels are the same in every experiment and repeat; the kg values follow from the
+The quantile levels are the same in every variant, data partition and fold; the kg values follow from the
 machines. A candidate at level q means "a machine agrees with about a fraction q of D_l".
 This is the data-dependent calibration of Biau et al. (2016, Section 3), who search a grid up to
 the largest difference between predictions, with the grid placed on quantiles instead of evenly.

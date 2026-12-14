@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agb-cobra"
 version = "0.3.0"
-description = "COBRA and delta-COBRA ensembles of allometric and tree-based models for individual-tree above-ground biomass"
+description = "COBRA and delta-COBRA ensembles of allometric and machine learning models for individual-tree above-ground biomass"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -24,17 +24,15 @@ dependencies = [
 
 [project.optional-dependencies]
 # Rebuilding the compiled dataset from the raw source databases (geospatial joins, taxonomy infill)
-compile = ["geopandas>=0.14", "rasterio>=1.3", "shapely>=2.0", "rdata>=0.11", "ete3>=3.1", "openpyxl>=3.1"]
-report = ["matplotlib>=3.7", "nbformat>=5.9", "nbclient>=0.8", "ipykernel>=6", "pyshp>=2.3"]
+compile = ["geopandas>=0.14", "rasterio>=1.3", "shapely>=2.0", "rdata>=0.11", "ete3>=3.1", "openpyxl>=3.1", "EcoNameTranslator>=2.1", "requests>=2.31"]
 cost = ["codecarbon>=2.5"]
 dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
 agb-make-splits = "agb_cobra.cli:make_splits"
 agb-run = "agb_cobra.cli:run_experiment_cli"
-agb-tables = "agb_cobra.cli:make_tables"
+agb-test = "agb_cobra.cli:test_cli"
 agb-data = "agb_cobra.cli:data_cli"
-agb-report = "agb_cobra.cli:report_cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,11 +1,10 @@
-"""Combine the raw source databases into one tree-level table (port of Dataset_compilation.ipynb).
+"""Combine the raw source databases into one tree-level table.
 
 Sources (all public; see the paper's Tables 1 and 2):
   BAAD            baad_data/baad_data.csv
   Chave 2014      chave_data/Chave_GCB_Direct_Harvest_Data.csv + chave_metadata.csv
   Legacy Tree     FIA_LegacyTreeData/NSVB_TREE.csv, NSVB_LOCS.csv, FIATreeSpeciesCode.csv
   Schepaschenko   Schepaschenko_data/Biomass_tree_DB.xlsx (sheet Tree_db)
-  Tallo           Tallo_data/Tallo.csv  (no AGB; dropped again in preprocessing)
 Covariates:
   WorldClim 2.1   WorldClim2/WorldClim2_30s/wc2.1_30s_bio_{1..19}.tif
   WWF ecoregions  WWF_Ecoregions/wwf_terr_ecos.shp  (ECO_NAME, BIOME)
@@ -17,13 +16,10 @@ plain function so the steps can be rerun or swapped individually.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import List, Optional
 
 import numpy as np
 import pandas as pd
-
-COMMON_COLUMNS = ["study_reference", "location", "latitude", "longitude", "species", "family", "genus", "phylum",
-                  "growing_condition", "height_m", "DBH_cm", "AGB_kg", "wood_density", "database"]
 
 GROWING_CONDITION_LABELS = {
     "FW": "Natural", "1.0": "Natural", 1.0: "Natural", 1: "Natural",
@@ -94,21 +90,9 @@ def load_schepaschenko(data_dir: Path) -> pd.DataFrame:
     return df
 
 
-def load_tallo(data_dir: Path, exclude_reference_ids: Iterable[int] = (10, 17, 47, 62)) -> pd.DataFrame:
-    """Tallo has no AGB, so these rows are dropped in preprocessing; kept for completeness."""
-    df = pd.read_csv(data_dir / "Tallo_data" / "Tallo.csv")
-    df = df[~df["reference_id"].isin(list(exclude_reference_ids))]
-    keep = {"reference_id": "study_reference", "stem_diameter_cm": "DBH_cm", "height_m": "height_m", "latitude": "latitude",
-            "longitude": "longitude", "family": "family", "species": "species", "division": "phylum", "genus": "genus",
-            "height_outlier": "height_outlier"}
-    df = df[list(keep)].rename(columns=keep)
-    df["growing_condition"] = "Natural"
-    df["database"] = "tallo_df"
-    return df
-
-
 def combine(frames: List[pd.DataFrame]) -> pd.DataFrame:
     full = pd.concat(frames, ignore_index=True)
+    full["genus"] = np.nan          # no source database records the genus; it is filled in from the species name in preprocessing
     full["growing_condition"] = full["growing_condition"].replace(GROWING_CONDITION_LABELS)
     for col, value, lat, lon in COORDINATE_FIXES:
         full.loc[full[col] == value, ["latitude", "longitude"]] = (lat, lon)
@@ -160,12 +144,8 @@ def add_elevation_google(df: pd.DataFrame, api_key: str, batch: int = 512) -> pd
     return df
 
 
-def compile_all(data_dir: Path, elevation_lookup: Optional[pd.DataFrame] = None, google_api_key: Optional[str] = None,
-                include_tallo: bool = True) -> pd.DataFrame:
-    frames = [load_baad(data_dir), load_chave(data_dir), load_legacy_tree(data_dir), load_schepaschenko(data_dir)]
-    if include_tallo:
-        frames.append(load_tallo(data_dir))
-    full = combine(frames)
+def compile_all(data_dir: Path, elevation_lookup: Optional[pd.DataFrame] = None, google_api_key: Optional[str] = None) -> pd.DataFrame:
+    full = combine([load_baad(data_dir), load_chave(data_dir), load_legacy_tree(data_dir), load_schepaschenko(data_dir)])
     full = add_bioclim(full, data_dir / "WorldClim2" / "WorldClim2_30s")
     full = add_ecoregions(full, data_dir / "WWF_Ecoregions" / "wwf_terr_ecos.shp")
     if elevation_lookup is not None:

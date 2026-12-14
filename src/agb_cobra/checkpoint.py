@@ -3,9 +3,11 @@
 A run writes three kinds of piece into ``<results folder>/checkpoints``:
 
     machines_<stage>_repeat<k>_share<f>.npz   the machines' predictions on D_l and on the validation
-                                              or test set (the expensive part: fitting twelve models)
+                                              or test set (the expensive part: fitting the underlying models)
     tuning_<variant>_repeat<k>_share<f>.csv   every (epsilon, alpha) already scored on validation
-    result_<variant>_repeat<k>.*              the finished result of one variant on one repeat
+    result_<variant>_repeat<k>.*              the finished result of one variant on one fold
+
+(``repeat<k>`` in these file names is the number of the fold.)
 
 Every file is written to a temporary name and then renamed, so a crash or a closed laptop can
 never leave a half-written file behind. ``fingerprint.json`` records what the run was (config,
@@ -32,7 +34,7 @@ def fingerprint(config: Dict, y: pd.Series, splits, version: str, X: Optional[pd
         "data": digest(np.ascontiguousarray(y.to_numpy(dtype=float)).tobytes()),
         "splits": digest(b"".join(np.ascontiguousarray(part).tobytes() for split in splits for part in split)),
         "features": digest(pd.util.hash_pandas_object(X, index=True).to_numpy().tobytes()) if X is not None else None,
-        "code": digest(b"".join(f.read_bytes() for f in sorted(Path(__file__).parent.rglob("*.py")) if f.name != "report.py")),
+        "code": digest(b"".join(f.read_bytes() for f in sorted(Path(__file__).parent.rglob("*.py")))),
         "package_version": version,
     }
 

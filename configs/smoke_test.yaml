@@ -1,5 +1,5 @@
 # Tiny search for checking that the pipeline runs end to end (not a scientific result)
-dataset: harvest
+dataset: destructive_harvest
 splits: null
 random_state: 21        # the one seed of the run: passed to every model, encoder and split, and set globally
 variants:

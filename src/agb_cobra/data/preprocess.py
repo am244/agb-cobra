@@ -1,12 +1,12 @@
 """Cleaning and imputation: from the compiled raw table to the modelling datasets.
 
-Port of `Dataset_preprocessing.ipynb` (2024), step by step and in the same order:
+The steps, in order:
 
- 1. keep rows with an AGB value (this also removes every Tallo row, which has no AGB)
+ 1. keep rows with an AGB value
  2. drop duplicates ignoring study_reference, database and location
  3. normalise missing-value strings to NaN; lower-case the taxonomic columns
- 4. drop rows with no biome, biome code 98 (rock and ice / water), negative altitude
-    (coordinates in the sea) or a Tallo height-outlier flag
+ 4. drop rows with no biome, biome code 98 (rock and ice / water) or negative altitude
+    (coordinates in the sea)
  5. size filter: DBH >= 1 cm and height >= 1.3 m (Jucker et al. 2022)
  6. drop duplicates again
  7. taxonomy infill: genus / family from the NCBI taxonomy for the species name (green plants only),
@@ -18,7 +18,7 @@ Port of `Dataset_preprocessing.ipynb` (2024), step by step and in the same order
 10. drop duplicates once more
 10a. taxon_class: the NCBI class of each tree (flowering plants or conifers), replacing phylum
 10b. drop the second copy of the studies that are in two source databases (the BAAD copy is kept)
-11. "expanded" dataset = everything; "harvest" dataset = without the redwood studies
+11. "extended" dataset = everything; "destructive_harvest" dataset = without the redwood studies
 
 Step 7 is the only step that cannot be reproduced bit for bit offline (the NCBI database is a
 moving snapshot). `preprocess()` therefore accepts `taxonomy=None` to skip it, in which case
@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import EXCLUDED_BIOME_CODE, METADATA_COLS, NCBI_PLANT_ROOT, STUDIES_ALSO_IN_BAAD, TAXON_CLASS, MIN_DBH_CM, MIN_HEIGHT_M, MISSING_FLAG_PREFIX, MISSING_INDICATORS, TARGET, TAXON_COLS, WOOD_DENSITY_UNIT_THRESHOLD, WORLDCLIM_NO_DATA_BELOW
-from ..features import normalise_taxon_names
+from ..data_preprocessing import normalise_taxon_names
 from .io import drop_redwood_studies
 
 # --------------------------------------------------------------------------------------------
@@ -67,14 +67,10 @@ def drop_locations_without_climate(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def drop_unusable_locations(df: pd.DataFrame) -> pd.DataFrame:
-    """Underwater locations (no biome, biome 98, altitude below sea level, no climate data) or flagged height outlier."""
+    """Underwater locations: no biome, biome 98, altitude below sea level or no climate data."""
     df = drop_locations_without_climate(df)
     df = df.dropna(subset=["BIOME"])
     drop = (df["BIOME"] == EXCLUDED_BIOME_CODE) | (df["altitude_masl"] < 0)
-    if "height_outlier" in df.columns:
-        drop |= df["height_outlier"] == "Y"
-        df = df.drop(columns=["height_outlier"])
-        drop = drop.reindex(df.index, fill_value=False)
     return df[~drop]
 
 
@@ -268,7 +264,7 @@ def infill_taxonomy_ncbi(df: pd.DataFrame) -> pd.DataFrame:
 def preprocess(raw: pd.DataFrame, wd_reference: Optional[pd.DataFrame] = None,
                taxonomy: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
                verbose: bool = True) -> pd.DataFrame:
-    """Raw compiled table -> the 'expanded' modelling dataset (all trees).
+    """Raw compiled table -> the 'extended' modelling dataset (all trees).
 
     wd_reference : Global Wood Density table (see load_wood_density_reference); if None the
                    wood-density step is skipped
@@ -296,6 +292,6 @@ def preprocess(raw: pd.DataFrame, wd_reference: Optional[pd.DataFrame] = None,
     return df
 
 
-def split_variants(expanded: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """(harvest, expanded): the harvest dataset drops the redwood studies."""
-    return drop_redwood_studies(expanded).reset_index(drop=True), expanded
+def split_variants(extended: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """(destructive_harvest, extended): the destructive harvest dataset drops the redwood studies."""
+    return drop_redwood_studies(extended).reset_index(drop=True), extended

@@ -30,17 +30,17 @@ def data_root() -> Path:
 
 # File names of the compiled datasets, as written by `agb-data build`
 PAPER_FILES = {
-    "harvest": ["harvest.csv"],
-    "expanded": ["expanded.csv"],
+    "destructive_harvest": ["destructive_harvest.csv"],
+    "extended": ["extended.csv"],
     "raw": ["raw.csv"],
 }
 
 
-def load_compiled(name_or_path: str = "harvest") -> pd.DataFrame:
+def load_compiled(name_or_path: str = "destructive_harvest") -> pd.DataFrame:
     """Load a compiled dataset by name or by path.
 
-    "harvest"  : the destructive harvest dataset of the paper (felled and weighed trees, cleaned)
-    "expanded" : the expanded dataset (the destructive harvest dataset plus the studies of very large trees)
+    "destructive_harvest"  : the destructive harvest dataset of the paper (felled and weighed trees, cleaned)
+    "extended" : the extended dataset (the destructive harvest dataset plus the studies of very large trees)
     "raw"      : the four source databases combined, before cleaning
     """
     p = Path(name_or_path)
@@ -51,12 +51,12 @@ def load_compiled(name_or_path: str = "harvest") -> pd.DataFrame:
     return pd.read_csv(p)
 
 
-def load_dataset(name_or_path: str = "harvest") -> Tuple[pd.DataFrame, pd.Series]:
+def load_dataset(name_or_path: str = "destructive_harvest") -> Tuple[pd.DataFrame, pd.Series]:
     """(X, y) with the target column removed from X. Row order and index match the CSV."""
     df = load_compiled(name_or_path)
     return df.drop(columns=[TARGET]), df[TARGET]
 
 
 def drop_redwood_studies(df: pd.DataFrame) -> pd.DataFrame:
-    """The 'harvest' dataset is the 'expanded' one without the very large tree studies."""
+    """The 'destructive_harvest' dataset is the 'extended' one without the very large tree studies."""
     return df[~df["study_reference"].isin(REDWOOD_STUDIES)]

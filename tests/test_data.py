@@ -19,20 +19,23 @@ def _have_data():
 def test_outer_splits_sizes_and_reproducibility():
     from agb_cobra.data import load_dataset, make_outer_splits
 
-    _, y = load_dataset("harvest")
+    _, y = load_dataset("destructive_harvest")
     assert len(y) == 26815
     splits, again = make_outer_splits(y), make_outer_splits(y)
+    assert len(splits) == 10
     for (tr, va, te), (tr2, va2, te2) in zip(splits, again):
-        assert (len(tr), len(va), len(te)) == (21719, 2414, 2682)
+        assert len(te) in (2681, 2682) and len(va) == 2414 and len(tr) + len(va) + len(te) == 26815
         assert np.array_equal(tr, tr2) and np.array_equal(va, va2) and np.array_equal(te, te2)
+    tested = np.concatenate([te for _, _, te in splits])          # 10-fold: every tree is tested exactly once
+    assert len(tested) == 26815 and len(np.unique(tested)) == 26815
 
 
 @pytest.mark.skipif(not _have_data(), reason="compiled CSVs not available (run agb-data status)")
 def test_imputer_merges_capitalisation_on_the_real_data():
     from agb_cobra.data import load_dataset
-    from agb_cobra.features import FeatureImputer
+    from agb_cobra.data_preprocessing import FeatureImputer
 
-    X, _ = load_dataset("harvest")
+    X, _ = load_dataset("destructive_harvest")
     out = FeatureImputer().fit(X).transform(X)
     for col in ["species", "family", "genus", "taxon_class"]:
         assert not out[col].isna().any()
@@ -45,7 +48,7 @@ def test_no_study_is_in_two_databases():
     from agb_cobra.config import STUDIES_ALSO_IN_BAAD
     from agb_cobra.data import load_compiled
 
-    df = load_compiled("expanded")
+    df = load_compiled("extended")
     present = set(zip(df["database"], df["study_reference"]))
     assert not present & set(STUDIES_ALSO_IN_BAAD)
 

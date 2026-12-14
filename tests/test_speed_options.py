@@ -6,7 +6,7 @@ import pytest
 from agb_cobra.cobra import aggregate, aggregate_alphas
 from agb_cobra.data.splits import make_outer_splits
 from agb_cobra.experiment import Variant, results_table, run_experiment
-from test_features_and_experiment import synthetic_trees
+from test_data_preprocessing_and_experiment import synthetic_trees
 
 
 @pytest.mark.parametrize("dynamic", [False, True])

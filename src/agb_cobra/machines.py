@@ -1,6 +1,6 @@
 """The underlying estimators ("machines") aggregated by COBRA.
 
-Seven conventional allometric forms (Table 5 of the paper):
+Seven conventional allometric forms (the paper's table of conventional model forms):
 
     power_law_DBH      AGB = a DBH^b                         non-linear least squares, arithmetic scale
     power_law_H        AGB = a H^b                           non-linear least squares, arithmetic scale
@@ -15,8 +15,10 @@ The two arithmetic-scale power laws are fitted with ``PowerLawRegressor`` (scipy
 which estimates a and b directly on untransformed AGB (Packard 2013). The log-scale forms use
 log1p and expm1 for the transform and its inverse.
 
-Five tree-based learners with scikit-learn / LightGBM default settings. Every estimator with a
-random component, and every target encoder, is given an explicit ``random_state``.
+Five tree-based learners with scikit-learn / LightGBM default settings, and one multi-layer
+perceptron (two hidden layers of 64 units, no early stopping; its inputs are standardised, AGB is in
+kg as for the other learners). Every estimator with a random component, and every target encoder,
+is given an explicit ``random_state``.
 """
 from __future__ import annotations
 
@@ -29,12 +31,13 @@ from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import BaggingRegressor, GradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.tree import DecisionTreeRegressor
 
-from .config import ALLOMETRIC_MACHINES, ML_MACHINES, RANDOM_SEED
-from .features import make_ml_preprocessor
+from .config import ALLOMETRIC_MACHINES, ML_MACHINES, MLP_HIDDEN_LAYERS, MLP_MAX_ITERATIONS, RANDOM_SEED
+from .data_preprocessing import make_ml_preprocessor
 
 ALLOMETRIC_FEATURES = {
     "power_law_DBH": ["DBH_cm"],
@@ -119,7 +122,11 @@ def make_allometric_machine(name: str) -> Pipeline:
 
 
 def make_ml_machine(name: str, random_state: int = RANDOM_SEED, n_jobs: Optional[int] = None) -> Pipeline:
-    """One tree-based machine: its own encoder (never shared with another machine) and a seeded model."""
+    """One machine learning machine: its own encoder (never shared with another machine) and a seeded model.
+
+    The multi-layer perceptron ("mlp") also has its inputs standardised (mean 0, standard deviation 1,
+    learned on D_k); the tree-based machines take the encoded inputs as they are.
+    """
     models = {
         "decision_tree": lambda: DecisionTreeRegressor(random_state=random_state),
         "random_forest": lambda: RandomForestRegressor(random_state=random_state, n_jobs=n_jobs),
@@ -127,6 +134,10 @@ def make_ml_machine(name: str, random_state: int = RANDOM_SEED, n_jobs: Optional
         "boosting_regressor": lambda: GradientBoostingRegressor(random_state=random_state),
         "lightgbm": lambda: LGBMRegressor(random_state=random_state, verbose=-1, **({} if n_jobs is None else {"n_jobs": n_jobs})),
     }
+    if name == "mlp":
+        model = MLPRegressor(hidden_layer_sizes=MLP_HIDDEN_LAYERS, max_iter=MLP_MAX_ITERATIONS, random_state=random_state)
+        return Pipeline([("preprocessor", make_ml_preprocessor(random_state).set_params(sparse_threshold=0.0)),
+                         ("standardise", StandardScaler()), ("model", model)])
     if name not in models:
         raise KeyError(name)
     return Pipeline([("preprocessor", make_ml_preprocessor(random_state)), ("model", models[name]())])
@@ -135,8 +146,8 @@ def make_ml_machine(name: str, random_state: int = RANDOM_SEED, n_jobs: Optional
 def make_machines(collective: str = "combined", random_state: int = RANDOM_SEED, n_jobs: Optional[int] = None) -> Dict[str, Pipeline]:
     """Unfitted machines, in the order used in the paper's tables.
 
-    collective : "conventional" (7 allometric forms), "ml" (5 tree-based), "combined" (all 12)
-    random_state : seed given to every tree-based learner and every target encoder
+    collective : "conventional" (7 allometric forms), "ml" (5 tree-based and the multi-layer perceptron), "combined" (all 13)
+    random_state : seed given to every machine learning model and every target encoder
     """
     machines: Dict[str, Pipeline] = {}
     if collective in ("ml", "combined"):

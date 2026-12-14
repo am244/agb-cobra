@@ -45,7 +45,7 @@ def test_no_group_on_both_sides_and_every_tree_tested_once(data, level):
         g_train, g_val, g_test = (set(groups.iloc[i]) for i in (train, val, test))
         assert not g_train & g_val and not g_train & g_test and not g_val & g_test   # no group in two parts
         assert len(train) + len(val) + len(test) == len(y)
-        assert len(val) >= 0.10 * (len(train) + len(val))             # whole groups holding at least 10%
+        # the validation set is 10% of the remaining groups, rounded up (same rule as the test folds); its share of trees varies
         assert len(g_train) >= 1
 
 
@@ -64,6 +64,9 @@ def test_grouped_splits_are_reproducible_and_described(data):
     X, y = data
     a, b = make_grouped_splits(X, y, "site"), make_grouped_splits(X, y, "site")
     assert all(np.array_equal(p, q) for s, t in zip(a, b) for p, q in zip(s, t))
+    other = make_grouped_splits(X, y, "site", random_state=22)        # another seed deals the sites into other folds
+    assert any(not np.array_equal(s[2], t[2]) for s, t in zip(a, other))
+    assert sorted(np.concatenate([s[2] for s in other])) == list(range(len(y)))
     table = describe_grouped_splits(X, make_grouped_splits(X, y, "database"), "database")
     assert sorted(table["held_out"]) == ["a", "b", "c", "d"] and table["test"].sum() == len(y)
 

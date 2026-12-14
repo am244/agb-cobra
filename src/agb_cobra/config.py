@@ -37,7 +37,8 @@ METADATA_COLS = ["study_reference", "database", "location"]  # never used as mod
 HIGH_CARDINALITY = ["species", "family", "genus", "ECO_NAME"]  # target-encoded
 MISSING_FLAG_PREFIX = "_missing_"
 
-# Studies whose trees form the "expanded" dataset (very large Sequoia / Sequoiadendron / Eucalyptus)
+# Studies whose trees are added in the extended dataset
+# (very large Sequoia / Sequoiadendron / Eucalyptus)
 REDWOOD_STUDIES = ["Sillett2010", "Stillett_et_al"]
 
 # Studies that are present in BAAD and also in another source database (the same trees, with small
@@ -49,7 +50,7 @@ STUDIES_ALSO_IN_BAAD = [
     ("sch_df", "Watanabe, Yagi, 1985"),           # Watanabe (1985) in BAAD
 ]
 
-# Size filters applied in preprocessing (Jucker et al. 2022, Tallo)
+# Size filters applied in preprocessing (Jucker et al. 2022)
 MIN_DBH_CM = 1.0
 MIN_HEIGHT_M = 1.3
 WORLDCLIM_NO_DATA_BELOW = -1e30      # WorldClim marks cells without data (sea) with about -3.4e38
@@ -66,7 +67,10 @@ ALLOMETRIC_MACHINES = [
     "power_law_DBH", "power_law_H", "power_law_log_DBH", "power_law_log_H",
     "multiple_1", "multiple_2", "multiple_3",
 ]
-ML_MACHINES = ["decision_tree", "random_forest", "bagging_regressor", "boosting_regressor", "lightgbm"]
+TREE_BASED_MACHINES = ["decision_tree", "random_forest", "bagging_regressor", "boosting_regressor", "lightgbm"]
+ML_MACHINES = TREE_BASED_MACHINES + ["mlp"]     # the five tree-based learners and a multi-layer perceptron
+MLP_HIDDEN_LAYERS = (64, 64)     # two hidden layers of 64 units
+MLP_MAX_ITERATIONS = 1000        # upper limit on the number of training epochs; early stopping is not used
 
 # Display names used in the paper
 DISPLAY_NAMES = {
@@ -82,17 +86,23 @@ DISPLAY_NAMES = {
     "bagging_regressor": "Bagging Regressor",
     "boosting_regressor": "GBDT",
     "lightgbm": "LightGBM",
+    "mlp": "MLP",
     "cobra": "COBRA",
 }
 
+# --- energy use ---------------------------------------------------------------------------
+# Country whose electricity mix converts the measured energy into CO2-equivalent (ISO 3166-1 alpha-3).
+# Given here so that no location lookup over the network is needed. Override with `country` in a config.
+CARBON_COUNTRY_ISO_CODE = "GBR"
+
 # --- splits -------------------------------------------------------------------------------
-N_OUTER_REPEATS = 3
-TEST_FRACTION = 0.10          # of the whole dataset
+N_OUTER_FOLDS = 10            # stratified k-fold cross-validation: each fold is the test set once (10% of the trees);
+                              # a config file may give another number with its own `n_folds` entry
 VALIDATION_FRACTION = 0.10    # of the remaining train+validation data  -> 81 / 9 / 10 overall
 N_STRATA_OUTER = 30           # AGB quantile bins for the outer splits
 N_STRATA_INNER = 30           # AGB quantile bins for the D_k / D_l split
 
-# --- grouped splits (out-of-domain evaluation: whole groups are held out of training) ----------
+# --- grouped splits (whole groups are held out of training) ----------------------------------
 # A site is the set of trees with the same latitude and longitude after rounding to this many
 # decimal places (0.1 degree, about 11 km north-south).
 SITE_COORD_DECIMALS = 1
@@ -105,9 +115,11 @@ GROUPED_SPLIT_LEVELS = {
     "database": ("database", "leave_one_out"),
 }
 
-# --- hyperparameter search (the same for every experiment and repeat) -------------------------
-# epsilon candidates: these quantiles of the machines' prediction differences on D_l
-EPSILON_QUANTILES = [0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2]
+# --- hyperparameter search (the same for every variant, data partition and fold) --------------
+# epsilon candidates: these quantiles of the machines' prediction differences on D_l. They span the whole
+# range, from the smallest non-zero difference (level 0) to the largest (level 1), so that the best value
+# lies between two candidates: each level is ten times the previous one, plus the median.
+EPSILON_QUANTILES = [0.0, 0.0001, 0.001, 0.01, 0.1, 0.5, 1.0]
 EPSILON_N_PAIRS = 200_000       # random pairs of D_l trees used to estimate the quantiles
 EPSILON_REFINE_POINTS = 10      # second pass: evenly spaced values between the best value's neighbours
 # alpha candidates in the notation of Biau et al. (2016): the proportion of the M machines that must
@@ -115,7 +127,7 @@ EPSILON_REFINE_POINTS = 10      # second pass: evenly spaced values between the 
 # that share of the machines, rounded up to a whole machine; "1" means all machines.
 ALPHA_CANDIDATES = ["1/M", "2/M", "1/2", "5/6", "1"]
 # Share of the training data given to the machines (D_k); the rest is the aggregation set (D_l).
-# Fixed for every experiment, so that all experiments aggregate the same fitted machines.
+# Fixed for every variant, so that all variants aggregate the same fitted machines.
 MACHINE_FRACTION = 0.2
 
 # --- Bayesian model averaging with EM (values of the R code of Picard et al. 2025) ------------

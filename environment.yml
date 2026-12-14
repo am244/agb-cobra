@@ -10,11 +10,10 @@ dependencies:
   - pyproj
   - joblib
   - pyyaml
-  - matplotlib
   - scipy
   - pytest
-  - tabulate
   - pip
   - pip:
       - pycobra==0.2.4
+      - codecarbon==3.2.3
       - -e .

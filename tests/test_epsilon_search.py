@@ -68,7 +68,7 @@ def test_the_grid_is_fixed_and_an_end_of_grid_selection_is_reported():
     """The candidates are exactly the configured quantiles; if the best one is at an end, the result says so."""
     from agb_cobra.data.splits import make_outer_splits
     from agb_cobra.experiment import Variant, run_fold
-    from test_features_and_experiment import synthetic_trees
+    from test_data_preprocessing_and_experiment import synthetic_trees
 
     X, y = synthetic_trees()
     split = make_outer_splits(y, n_bins=5)[0]

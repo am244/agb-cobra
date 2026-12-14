@@ -1,21 +1,8 @@
-import time
-
 import numpy as np
 import pytest
 
-from agb_cobra.bma import BEM
-from agb_cobra.cost import CostRecorder, environment_info
-
-
-def test_cost_recorder_records_stages():
-    rec = CostRecorder()
-    with rec.stage("sleep", fold=0) as row:
-        time.sleep(0.01)
-        row["n_items"] = 3
-    df = rec.to_frame()
-    assert list(df["stage"]) == ["sleep"] and df.loc[0, "wall_s"] >= 0.01 and df.loc[0, "n_items"] == 3
-    assert {"cpu_s", "peak_rss_mb", "fold"} <= set(df.columns)
-    assert rec.summary().loc[0, "n"] == 1
+from agb_cobra.bma_baseline import BEM
+from agb_cobra.cost import environment_info
 
 
 def test_environment_info_has_versions():

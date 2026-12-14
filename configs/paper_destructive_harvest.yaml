@@ -1,0 +1,32 @@
+# The three COBRA variants (and the BMA baseline) on the destructive harvest dataset.
+#
+# "destructive_harvest" is the short name of the destructive harvest dataset: trees that were felled and
+# weighed, without the studies of very large trees. "extended" (configs/paper_extended.yaml) is the
+# same dataset plus those studies.
+#
+# The three variants differ ONLY in which machines are aggregated and in whether epsilon is
+# dynamic. Everything else is shared:
+#   * the thirteen machines are fitted once per fold on D_k and used by all three variants;
+#   * the hyperparameter search is the common one defined in src/agb_cobra/config.py
+#       epsilon   quantiles of the machines' prediction differences on D_l, then a finer pass
+#       alpha     1/M, 2/M, 1/2, 5/6, 1   (proportion of the M machines that must agree)
+#     (the search is the same for every variant and is therefore not repeated here);
+#     the machines are fitted on D_k = 20 % of the training data in every variant;
+#     the best combination is chosen on the validation set by MAE;
+#   * the machines are then refitted on train + validation and tested once.
+# The paper reports the ten seeds below: each is run in its own folder seed_<seed>, and the
+# significance tests are computed over the test folds of all ten.
+# BMA is fitted in every variant on that variant's machines; no entry is needed for it.
+dataset: destructive_harvest
+splits: null            # null -> generate the outer splits from random_state
+seeds: [21, 22, 23, 24, 25, 26, 27, 28, 29, 30]   # one run per seed; the seed is passed to every model, encoder and split, and set globally
+variants:
+  - name: cobra_conventional         # COBRA-conventional: the 7 allometric machines
+    machines: conventional
+    dynamic: false
+  - name: cobra_combined             # COBRA-combined: 7 allometric + 6 machine learning machines
+    machines: combined
+    dynamic: false
+  - name: delta_cobra                # delta-COBRA: as COBRA-combined, with dynamic epsilon
+    machines: combined
+    dynamic: true

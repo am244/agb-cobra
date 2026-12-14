@@ -7,7 +7,7 @@ from sklearn.base import clone
 from agb_cobra.config import BIOCLIM_COLS, set_global_seed
 from agb_cobra.data.splits import make_outer_splits
 from agb_cobra.experiment import Variant, results_table, run_experiment
-from agb_cobra.features import FeatureImputer, normalise_taxon_names
+from agb_cobra.data_preprocessing import FeatureImputer, normalise_taxon_names
 from agb_cobra.machines import make_ml_machine
 
 

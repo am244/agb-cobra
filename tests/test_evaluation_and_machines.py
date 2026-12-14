@@ -82,8 +82,8 @@ def test_arithmetic_power_laws_are_power_laws(trees, name, column):
 
 def test_make_machines_sets():
     assert len(make_machines("conventional")) == 7
-    assert len(make_machines("ml")) == 5
-    assert list(make_machines("combined")) == ["decision_tree", "random_forest", "bagging_regressor", "boosting_regressor", "lightgbm",
+    assert len(make_machines("ml")) == 6
+    assert list(make_machines("combined")) == ["decision_tree", "random_forest", "bagging_regressor", "boosting_regressor", "lightgbm", "mlp",
                                                "power_law_DBH", "power_law_H", "power_law_log_DBH", "power_law_log_H",
                                                "multiple_1", "multiple_2", "multiple_3"]
     ml = make_machines("ml", random_state=7)

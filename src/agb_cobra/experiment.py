@@ -1,6 +1,6 @@
 """Nested validation of COBRA variants on machines shared between the variants.
 
-Protocol (paper, Section 3.3.1), for each outer repeat (train / validation / test):
+Protocol (paper, Experimental Design), for each fold (train / validation / test):
 
   tuning   impute with a ``FeatureImputer`` fitted on the training
            set, fit the machines on D_k (a stratified part of the training set), predict the rest
@@ -10,12 +10,12 @@ Protocol (paper, Section 3.3.1), for each outer repeat (train / validation / tes
            into D_k / D_l with the chosen share, fit the machines on D_k, predict D_l, and predict
            the test set with COBRA and with every machine
 
-The search is the same for every variant and repeat: the candidate epsilons are quantiles of the
+The search is the same for every variant and fold: the candidate epsilons are quantiles of the
 machines' prediction differences on D_l (``epsilon_search``), followed by a finer pass around the
 best value; the candidate alphas are proportions of the number of machines; the share of the
 training data given to the machines (D_k) is fixed, so every variant uses the same machines. Nothing about the search uses the test set.
 
-Machines are fitted once per (repeat, stage, D_k share) and every variant (COBRA on the
+Machines are fitted once per (fold, stage, D_k share) and every variant (COBRA on the
 conventional machines, COBRA on all machines, delta-COBRA) aggregates those same fitted machines.
 
 Interruptions: with a ``Checkpoint`` every finished piece is saved, and a rerun of the same
@@ -33,7 +33,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from .bma import BEM
+from .bma_baseline import BEM
 from .checkpoint import Checkpoint
 from .cobra import ExtendedCobra
 from .config import (ALLOMETRIC_MACHINES, ALPHA_CANDIDATES, BEM_SCALE, MACHINE_FRACTION, ML_MACHINES,
@@ -41,7 +41,7 @@ from .config import (ALLOMETRIC_MACHINES, ALPHA_CANDIDATES, BEM_SCALE, MACHINE_F
 from .data.splits import Split, split_machines_aggregator
 from .epsilon_search import EpsilonGrid, refine_grid
 from .evaluation import fold_metrics, mae, rmse
-from .features import FeatureImputer
+from .data_preprocessing import FeatureImputer
 from .machines import make_machines
 
 ALL_MACHINES = ML_MACHINES + ALLOMETRIC_MACHINES
@@ -109,6 +109,7 @@ class FoldResult:
     bma_weights: Dict[str, float] = field(default_factory=dict)   # machine name -> BEM weight
     cost: List[Dict] = field(default_factory=list)                # one row per model: seconds to fit and to predict
     test_counts: Dict[str, int] = field(default_factory=dict)     # test trees without a neighbour / with a widened epsilon
+    bma_fit: Dict = field(default_factory=dict)                   # EM iterations of BEM and whether it converged
 
     def metrics(self) -> pd.DataFrame:
         return fold_metrics(self.y_test, self.predictions, self.fold).assign(variant=self.variant)
@@ -124,7 +125,8 @@ class FoldResult:
         ckpt.save_arrays(stem + ".npz", y_test=self.y_test.to_numpy(float), test_index=np.asarray(self.y_test.index),
                          dl_index=np.asarray(self.dl_index), **{f"pred__{k}": v for k, v in self.predictions.items()})
         ckpt.save_json(stem + ".json", {"fold": self.fold, "variant": self.variant, "best": self.best, "seconds": self.seconds,
-                                        "bma_weights": self.bma_weights, "cost": self.cost, "test_counts": self.test_counts})
+                                        "bma_weights": self.bma_weights, "cost": self.cost, "test_counts": self.test_counts,
+                                        "bma_fit": self.bma_fit})
 
     @classmethod
     def exists(cls, ckpt: Checkpoint, variant: str, fold: int) -> bool:
@@ -138,11 +140,12 @@ class FoldResult:
         preds = {k[len("pred__"):]: v for k, v in arrays.items() if k.startswith("pred__")}
         return cls(fold=fold, variant=variant, best=meta["best"], tuning=ckpt.load_table(stem + "_tuning.csv"),
                    predictions=preds, y_test=y_test, dl_index=arrays["dl_index"], seconds=meta["seconds"],
-                   bma_weights=meta.get("bma_weights", {}), cost=meta.get("cost", []), test_counts=meta.get("test_counts", {}))
+                   bma_weights=meta.get("bma_weights", {}), cost=meta.get("cost", []), test_counts=meta.get("test_counts", {}),
+                   bma_fit=meta.get("bma_fit", {}))
 
 
 class SharedMachines:
-    """Machines fitted once per (stage, repeat, D_k share) and reused by every variant.
+    """Machines fitted once per (stage, fold, D_k share) and reused by every variant.
 
     ``get`` returns an ``ExtendedCobra`` holding the machines' predictions on D_l, together with
     their predictions on the data to be predicted at that stage (validation or test). If the
@@ -237,14 +240,14 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
              checkpoint: Optional[Checkpoint] = None) -> List[FoldResult]:
     """Tune and evaluate every variant on one outer split, sharing fitted machines between them.
 
-    The global seed is set at the start, so the result of a repeat does not depend on which other
-    repeats ran before it or in which process it runs.
+    The global seed is set at the start, so the result of a fold does not depend on which other
+    folds ran before it or in which process it runs.
     """
     set_global_seed(random_state)
     log = print if verbose else (lambda *a, **k: None)
     ckpt = checkpoint or Checkpoint()
     if all(FoldResult.exists(ckpt, v.name, fold) for v in variants):
-        log(f"repeat {fold}: already finished, loaded from {ckpt.directory}")
+        log(f"fold {fold}: already finished, loaded from {ckpt.directory}")
         return [FoldResult.load(ckpt, v.name, fold) for v in variants]
 
     train_idx, val_idx, test_idx = split
@@ -265,7 +268,7 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
     for v in variants:
         if FoldResult.exists(ckpt, v.name, fold):
             results.append(FoldResult.load(ckpt, v.name, fold))
-            log(f"repeat {fold} {v.name}: already finished, loaded")
+            log(f"fold {fold} {v.name}: already finished, loaded")
             continue
         t0 = time.perf_counter()
         tuning, t_search = [], 0.0
@@ -276,7 +279,7 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
             t1 = time.perf_counter()
             tuning.append(_tune(cobra, val_pred[idx], y_val, v, frac, fold, random_state, ckpt))
             t_search += time.perf_counter() - t1                      # the search only: the models are fitted once and shared
-            log(f"repeat {fold} {v.name}: tuned D_k share {frac}")
+            log(f"fold {fold} {v.name}: tuned D_k share {frac}")
         tuning = pd.concat(tuning, ignore_index=True)
         best = tuning.loc[tuning["MAE"].idxmin()]
         searched = tuning[(tuning["machine_fraction"] == best["machine_fraction"]) & (tuning["stage"] == "coarse")]
@@ -315,20 +318,21 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
         result = FoldResult(fold=fold, variant=v.name, best=best, tuning=tuning, predictions=preds, y_test=y_te,
                             dl_index=np.asarray(cobra.dl_index_),
                             seconds={"tune": t_tune, "refit_and_test": time.perf_counter() - t0},
-                            bma_weights=bem.weight_table(cobra.machine_names), cost=cost, test_counts=test_counts)
+                            bma_weights=bem.weight_table(cobra.machine_names), cost=cost, test_counts=test_counts,
+                            bma_fit={"bma_iterations": int(bem.n_iter_), "bma_converged": bool(bem.converged_)})
         result.save(ckpt)
         results.append(result)
-        log(f"repeat {fold} {v.name}: best {best}, test RMSE {rmse(y_te, preds['cobra']):.2f} MAE {mae(y_te, preds['cobra']):.2f}")
+        log(f"fold {fold} {v.name}: best {best}, test RMSE {rmse(y_te, preds['cobra']):.2f} MAE {mae(y_te, preds['cobra']):.2f}")
     return results
 
 
 def run_experiment(X: pd.DataFrame, y: pd.Series, splits: Sequence[Split], variants: Sequence[Variant], *,
                    folds: Optional[Iterable[int]] = None, random_state: int = RANDOM_SEED, parallel_folds: int = 1,
                    **kwargs) -> List[FoldResult]:
-    """Run every variant on every outer repeat.
+    """Run every variant on every fold.
 
-    parallel_folds : number of repeats run at the same time, each in its own process. The results
-                     are the same as with 1: every repeat is seeded on its own and the models keep
+    parallel_folds : number of folds run at the same time, each in its own process. The results
+                     are the same as with 1: every fold is seeded on its own and the models keep
                      their settings. Each process holds its own copy of the data.
     """
     set_global_seed(random_state)
@@ -349,12 +353,12 @@ def results_table(results: Sequence[FoldResult]) -> pd.DataFrame:
 
 
 def hyperparameter_table(results: Sequence[FoldResult]) -> pd.DataFrame:
-    return pd.DataFrame([{"variant": r.variant, "fold": r.fold, **r.best, **r.test_counts, "tune_s": r.seconds.get("tune"),
+    return pd.DataFrame([{"variant": r.variant, "fold": r.fold, **r.best, **r.test_counts, **r.bma_fit, "tune_s": r.seconds.get("tune"),
                           "refit_and_test_s": r.seconds.get("refit_and_test")} for r in results])
 
 
 def cost_table(results: Sequence[FoldResult]) -> pd.DataFrame:
-    """One row per (variant, repeat, model): seconds to fit and to predict the test set.
+    """One row per (variant, fold, model): seconds to fit and to predict the test set.
 
     For a machine, fitting is on D_k of the refit stage. For COBRA, "fitting" is the whole search
     on the validation set (all candidates, all D_k shares), which is the cost of using it; when a

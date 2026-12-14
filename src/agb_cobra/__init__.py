@@ -6,19 +6,17 @@ config           constants (column names, machine names, split sizes) and the gl
 data.compile     combine the raw source databases into one table (optional extras)
 data.preprocess  cleaning, duplicate removal, size filter, taxonomy, wood density
 data.splits      outer train / validation / test splits and the D_k / D_l split
-features         label-free imputation (FeatureImputer) and the encoder of the tree-based machines
-machines         the seven allometric model forms and five tree-based learners
+data_preprocessing  label-free imputation (FeatureImputer) and the encoder of the machine learning models
+machines         the seven allometric model forms, five tree-based learners and a multi-layer perceptron
 cobra            ExtendedCobra: pycobra's COBRA with the published ">= alpha" rule and delta-COBRA
 experiment       nested validation with machines shared across COBRA variants
 epsilon_search   the common epsilon search (quantiles of prediction differences on D_l)
 checkpoint       saving finished pieces so an interrupted run continues
-report           every table and figure of the paper from a results folder; builds the results notebook
 labels           names of datasets, methods and variables, and axis labels, defined once
-style            the visual style shared by all figures
 data.sources     where each source dataset comes from and what is on disk
 evaluation       RMSE, MAE, MBE, per-fold tables and LaTeX export
-bma              Bayesian model averaging baseline (Picard et al. 2012)
-cost             computational-cost recorder
+bma_baseline     Bayesian model averaging baseline (Picard et al. 2012, 2025)
+cost             description of the computer and software a run was made on
 """
 
 __version__ = "0.3.0"

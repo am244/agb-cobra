@@ -12,7 +12,6 @@ Folder layout expected by ``agb-data build``::
       chave_data/Chave_GCB_Direct_Harvest_Data.csv, chave_metadata.csv
       FIA_LegacyTreeData/NSVB_TREE.csv, NSVB_LOCS.csv, FIATreeSpeciesCode.csv
       Schepaschenko_data/Biomass_tree_DB.xlsx
-      Tallo_data/Tallo.csv
       WorldClim2/WorldClim2_30s/wc2.1_30s_bio_1.tif ... wc2.1_30s_bio_19.tif
       WWF_Ecoregions/wwf_terr_ecos.shp (+ .dbf, .shx, .prj)
       R_BIOMASS/wdData.rda
@@ -48,8 +47,6 @@ SOURCES: List[Source] = [
            "https://doi.org/10.7294/22582432", "LegacyTreeData v2"),
     Source("Schepaschenko et al. (2017)", "trees", ["Schepaschenko_data/Biomass_tree_DB.xlsx"],
            "https://doi.org/10.1594/PANGAEA.871492", "tree-level database"),
-    Source("Tallo (Jucker et al. 2022)", "size thresholds and outlier flags", ["Tallo_data/Tallo.csv"],
-           "https://doi.org/10.5281/zenodo.6637599", "version 1.0.0"),
     Source("WorldClim 2.1 bioclimatic variables, 30 arc-seconds", "climate features",
            [f"WorldClim2/WorldClim2_30s/wc2.1_30s_bio_{i}.tif" for i in range(1, 20)],
            "https://www.worldclim.org/data/worldclim21.html", "about 10 GB unzipped"),
@@ -62,7 +59,7 @@ SOURCES: List[Source] = [
            "made by `agb-data build --google-api-key ...` on first use, then reused"),
 ]
 
-COMPILED_FILES = {"harvest": "Compiled/harvest.csv", "expanded": "Compiled/expanded.csv"}
+COMPILED_FILES = {"destructive_harvest": "Compiled/destructive_harvest.csv", "extended": "Compiled/extended.csv"}
 
 
 def data_dir() -> Path:
@@ -87,7 +84,9 @@ def status(root: Path = None) -> pd.DataFrame:
         rows.append({"source": s.name, "used for": s.role, "files present": f"{present}/{len(s.files)}",
                      "ready": present == len(s.files), "get it from": s.where, "note": s.note,
                      "first missing file": next((f for f in s.files if not (root / f).exists()), "")})
+    from .io import PAPER_FILES
     for name, f in COMPILED_FILES.items():
-        rows.append({"source": f"compiled dataset: {name}", "used for": "the experiments", "files present": f"{int((root / f).exists())}/1",
-                     "ready": (root / f).exists(), "get it from": "run `agb-data build`", "note": "", "first missing file": "" if (root / f).exists() else f})
+        found = any((root / "Compiled" / alias).exists() for alias in PAPER_FILES[name])   # the same file names as load_dataset accepts
+        rows.append({"source": f"compiled dataset: {name}", "used for": "the experiments", "files present": f"{int(found)}/1",
+                     "ready": found, "get it from": "run `agb-data build`", "note": "", "first missing file": "" if found else f})
     return pd.DataFrame(rows)

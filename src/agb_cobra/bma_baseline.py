@@ -13,17 +13,9 @@ are estimated by maximum likelihood with the EM algorithm; the prediction is the
 sum_k w_k M_k(x). As in the 2012 paper the mixture is fitted to log-transformed biomass, which
 stabilises the variance.
 
-The EM loop is a line-by-line port of ``bmabern.data.frame`` in the R code published with the
-2025 paper (supplementary file mmc4.r):
-
-    R code (2025)                                   here
-    --------------------------------------------   --------------------------------------------
-    w <- rep(1/K, K);  z <- matrix(1/K, n, K)       same initial values
-    E step: new.z <- sweep(lik, 2, w, "*");         same, with lik the likelihood of each
-            new.z <- new.z / rowSums(new.z)         observation under each model
-    M step: new.w <- colMeans(new.z)                same
-    delta <- max(abs(z - new.z), abs(w - new.w))    same
-    while (delta > epsilon & iter < maxiter)        same, epsilon = 1e-6, maxiter = 1e5
+The EM algorithm is adapted from the R code published with the 2025 paper (supplementary file
+mmc4.r): the weights start equal, and the E and M steps are iterated until no weight and no latent
+probability changes by more than 1e-6.
 
 Two alignments with this study, and nothing else:
 
@@ -39,8 +31,8 @@ Two alignments with this study, and nothing else:
     correction factor exp(s^2 / 2) of Picard et al. (2015, Annals of Forest Science), with s^2 the BMA
     predictive variance of the tree (between-model plus within-model). ``correction=False`` gives
     exp(.) - 1.
-  * the models and data. The models are the machines fitted on D_k (all of the "identity" kind
-    in the R code: their predictions are used as given, nothing is refitted), and the weights are
+  * the models and data. The models are the machines fitted on D_k (their predictions are
+    used as given, nothing is refitted), and the weights are
     estimated on D_l, so BEM receives exactly the data COBRA receives.
 """
 from __future__ import annotations
@@ -98,7 +90,7 @@ class BEM:
         m = _transform(dl_pred, self.scale).T                       # (n, K)
         y = _transform(y_l, self.scale)
         n, K = m.shape
-        # initialization (R: w <- rep(1/K, K); z <- matrix(1/K, n, K)); sigma from equally weighted residuals
+        # initialization: equal weights; sigma from equally weighted residuals
         w = np.full(K, 1.0 / K)
         z = np.full((n, K), 1.0 / K)
         sigma = np.sqrt(np.maximum(np.mean((y[:, None] - m) ** 2, axis=0), np.finfo(float).tiny))
@@ -130,7 +122,7 @@ class BEM:
         return np.expm1(mean) if self.scale == "log" else mean
 
     def variance(self, test_pred: np.ndarray) -> Dict[str, np.ndarray]:
-        """Between-model and within-model variance on the fitting scale (2012 paper; R: predict.bma)."""
+        """Between-model and within-model variance on the fitting scale (2012 paper)."""
         m = _transform(test_pred, self.scale)
         mean = self.weights_ @ m
         return {"between": self.weights_ @ (m - mean[None, :]) ** 2, "within": np.full(m.shape[1], float(self.weights_ @ self.sigma_ ** 2))}

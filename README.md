@@ -72,6 +72,9 @@ Each paper config runs ten seeds (21 to 30) and writes each to
 BMA weights and computation times. When the seeds are done, the significance tests between every
 pair of methods are written to `results/<config name>/significance_tests.csv`.
 
+BMA corrects its back-transformation from the log scale to kg. Set `bma_correction: false` in the
+config to turn the correction off.
+
 Options of `agb-run`:
 
 - `--seeds 21 22` runs only some of the seeds.

@@ -36,7 +36,7 @@ import pandas as pd
 from .bma_baseline import BEM
 from .checkpoint import Checkpoint
 from .cobra import ExtendedCobra
-from .config import (ALLOMETRIC_MACHINES, ALPHA_CANDIDATES, BEM_SCALE, MACHINE_FRACTION, ML_MACHINES,
+from .config import (ALLOMETRIC_MACHINES, ALPHA_CANDIDATES, BEM_SCALE, BMA_CORRECTION, MACHINE_FRACTION, ML_MACHINES,
                      RANDOM_SEED, set_global_seed)
 from .data.splits import Split, split_machines_aggregator
 from .epsilon_search import EpsilonGrid, refine_grid
@@ -237,8 +237,10 @@ def _tune(cobra: ExtendedCobra, val_pred: np.ndarray, y_val, variant: Variant, f
 
 def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: Sequence[Variant], *,
              random_state: int = RANDOM_SEED, n_jobs: Optional[int] = None, verbose: bool = True,
-             checkpoint: Optional[Checkpoint] = None) -> List[FoldResult]:
+             checkpoint: Optional[Checkpoint] = None, bma_correction: bool = BMA_CORRECTION) -> List[FoldResult]:
     """Tune and evaluate every variant on one outer split, sharing fitted machines between them.
+
+    bma_correction : correct BMA's back-transformation from the log scale to kg.
 
     The global seed is set at the start, so the result of a fold does not depend on which other
     folds ran before it or in which process it runs.
@@ -303,7 +305,7 @@ def run_fold(fold: int, split: Split, X: pd.DataFrame, y: pd.Series, variants: S
                        "test_trees_with_widened_epsilon": int((used["n_widenings"] > 0).sum())}
         # baseline: Bayesian model averaging with EM on the same machines and the same D_l
         t1 = time.perf_counter()
-        bem = BEM(scale=BEM_SCALE).fit(cobra.dl_pred, cobra.y_l_)
+        bem = BEM(scale=BEM_SCALE, correction=bma_correction).fit(cobra.dl_pred, cobra.y_l_)
         t_bem_fit = time.perf_counter() - t1
         t1 = time.perf_counter()
         preds["bma"] = bem.predict(test_pred)

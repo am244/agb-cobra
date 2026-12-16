@@ -134,6 +134,7 @@ MACHINE_FRACTION = 0.2
 BEM_EPSILON = 1e-6            # stop when no weight or latent probability changes by more than this
 BEM_MAX_ITERATIONS = 100_000
 BEM_SCALE = "log"             # the mixture is fitted to log-transformed biomass (Picard et al. 2012)
+BMA_CORRECTION = True         # correct the back-transformation to kg with exp(s^2 / 2) (Picard et al. 2015); `bma_correction` in a config
 
 # --- paths (relative to the repository root; override with environment variable AGB_DATA_ROOT) ---
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]

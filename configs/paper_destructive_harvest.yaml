@@ -20,6 +20,7 @@
 dataset: destructive_harvest
 splits: null            # null -> generate the outer splits from random_state
 seeds: [21, 22, 23, 24, 25, 26, 27, 28, 29, 30]   # one run per seed; the seed is passed to every model, encoder and split, and set globally
+bma_correction: true    # correct BMA's back-transformation from the log scale to kg; false turns it off
 variants:
   - name: cobra_conventional         # COBRA-conventional: the 7 allometric machines
     machines: conventional

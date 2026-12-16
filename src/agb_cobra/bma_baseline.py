@@ -35,7 +35,10 @@ Two alignments with this study, and nothing else:
     sigma_k has no counterpart in the R code; it starts from the root mean squared residual of
     model k. Biomass is transformed as log(1 + AGB), observed and predicted, after setting
     predictions below zero to zero: some machines predict zero or less, for which the logarithm
-    is not defined. Predictions are returned to kg with exp(.) - 1, without a correction factor.
+    is not defined. Predictions are returned to kg with exp(. + s^2 / 2) - 1, the
+    correction factor exp(s^2 / 2) of Picard et al. (2015, Annals of Forest Science), with s^2 the BMA
+    predictive variance of the tree (between-model plus within-model). ``correction=False`` gives
+    exp(.) - 1.
   * the models and data. The models are the machines fitted on D_k (all of the "identity" kind
     in the R code: their predictions are used as given, nothing is refitted), and the weights are
     estimated on D_l, so BEM receives exactly the data COBRA receives.
@@ -48,7 +51,7 @@ from typing import Dict, Optional, Sequence
 import numpy as np
 from scipy.special import logsumexp
 
-from .config import BEM_EPSILON, BEM_MAX_ITERATIONS
+from .config import BEM_EPSILON, BEM_MAX_ITERATIONS, BMA_CORRECTION
 
 
 def _transform(values: np.ndarray, scale: str) -> np.ndarray:
@@ -71,6 +74,8 @@ class BEM:
     """Bayesian model averaging of fixed predictions, fitted with the EM algorithm.
 
     scale    "log" (default, as in Picard et al. 2012) or "kg"
+    correction  correct the back-transformation from the log scale to kg (default). It has no effect
+             with scale="kg", where nothing is back-transformed.
     epsilon  convergence threshold on the largest change in any weight or latent probability
     maxiter  maximum number of EM iterations
 
@@ -79,6 +84,7 @@ class BEM:
     """
 
     scale: str = "log"
+    correction: bool = BMA_CORRECTION
     epsilon: float = BEM_EPSILON
     maxiter: int = BEM_MAX_ITERATIONS
     weights_: Optional[np.ndarray] = field(default=None, init=False)
@@ -118,6 +124,9 @@ class BEM:
         if self.weights_ is None:
             raise RuntimeError("call fit first")
         mean = self.weights_ @ _transform(test_pred, self.scale)
+        if self.correction and self.scale == "log":
+            variance = self.variance(test_pred)
+            mean = mean + (variance["between"] + variance["within"]) / 2
         return np.expm1(mean) if self.scale == "log" else mean
 
     def variance(self, test_pred: np.ndarray) -> Dict[str, np.ndarray]:

@@ -37,11 +37,25 @@ def test_bem_latent_probabilities_identify_the_generating_model():
 def test_bem_prediction_is_the_weighted_mean_on_the_fitting_scale():
     preds, y, _ = make_mixture(n=500)
     for scale in ("log", "kg"):
-        bem = BEM(scale=scale).fit(preds, y)
+        bem = BEM(scale=scale, correction=False).fit(preds, y)
         manual = bem.weights_ @ (np.log1p(preds) if scale == "log" else preds)
         assert np.allclose(bem.predict(preds), np.expm1(manual) if scale == "log" else manual)
     v = BEM().fit(preds, y).variance(preds)
     assert v["between"].shape == (500,) and (v["between"] >= 0).all() and (v["within"] > 0).all()
+
+
+def test_corrected_back_transformation():
+    """exp(mean + s^2 / 2) - 1, with the same weights; it removes most of the underestimate of the mean in kg."""
+    preds, y, _ = make_mixture(sigmas=(0.5, 0.5, 0.5))
+    preds[:] = preds[0]                                             # the models agree: only the within-model variance is left
+    y = np.expm1(np.log1p(preds[0]) + np.random.default_rng(2).normal(0, 0.5, len(y)))
+    bem = BEM().fit(preds, y)
+    plain, corrected = BEM(correction=False).fit(preds, y).predict(preds), bem.predict(preds)
+    v = bem.variance(preds)
+    assert np.allclose(corrected, (plain + 1) * np.exp((v["between"] + v["within"]) / 2) - 1)
+    assert abs((corrected - y).mean()) < abs((plain - y).mean()) / 3
+    on_kg, off_kg = (BEM(scale="kg", correction=c).fit(preds, y).predict(preds) for c in (True, False))
+    assert np.array_equal(on_kg, off_kg)
 
 
 def test_bem_puts_the_weight_on_the_model_that_fits():

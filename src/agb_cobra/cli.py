@@ -12,7 +12,7 @@ import yaml
 
 from . import __version__
 from .checkpoint import Checkpoint, fingerprint
-from .config import CARBON_COUNTRY_ISO_CODE, CONFIG_DIR, GROUPED_SPLIT_LEVELS, N_OUTER_FOLDS, RANDOM_SEED, RESULTS_DIR, set_global_seed
+from .config import BMA_CORRECTION, CARBON_COUNTRY_ISO_CODE, CONFIG_DIR, GROUPED_SPLIT_LEVELS, N_OUTER_FOLDS, RANDOM_SEED, RESULTS_DIR, set_global_seed
 from .data import describe_grouped_splits, load_dataset, load_splits, make_grouped_splits, make_outer_splits, save_splits
 from .data.splits import test_set_overlap
 from .evaluation import summarise, to_latex
@@ -95,7 +95,7 @@ def _run_one_seed(cfg: dict, out: Path, a) -> None:
     tracker = _start_energy_tracker(out, str(cfg.get("country", CARBON_COUNTRY_ISO_CODE)))
     try:
         results = run_experiment(X, y, splits, variants, folds=a.folds, random_state=seed, n_jobs=a.n_jobs, checkpoint=checkpoint,
-                                 parallel_folds=a.parallel_folds)
+                                 parallel_folds=a.parallel_folds, bma_correction=bool(cfg.get("bma_correction", BMA_CORRECTION)))
     finally:
         if tracker is not None:
             tracker.stop()
